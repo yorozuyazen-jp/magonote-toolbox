@@ -10,6 +10,7 @@ magonote-toolbox/          ← このリポジトリ
   index.html               ← 入口ページ（ツール一覧）
   README.md                ← この説明
   receipt-scanner/         ← レシートスキャナー（詳しくは receipt-scanner/README.md）
+    relay/                 ← 事務所の提出先（Google Apps Script）のプログラム。Apps Scriptに貼り付けて使う
   （今後のツールも、ここにフォルダを1つずつ足していく）
 ```
 
