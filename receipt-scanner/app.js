@@ -22,6 +22,9 @@ function stamp(ms) {
 function safeCode(code) { return (code || '').replace(/[^A-Za-z0-9-]/g, '') || 'X'; }
 // フォルダ名・ファイル名に使えない文字を置き換える
 function safeSeg(s) { return (s || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+/, '_').trim().slice(0, 60) || '_'; }
+const origName = (name) => name.replace(/\.jpg$/, '_元画像.jpg');
+// 1枚の写真から保存するファイル（切り出した画像＋設定により元画像）
+const filesOf = (p, name) => (p.original ? [[name, p.blob], [origName(name), p.original]] : [[name, p.blob]]);
 function fileNameFor(photo, code, seq, extra = '') { return `${stamp(photo.takenAt)}_${safeCode(code)}${extra ? `_${extra}` : ''}_${pad(seq, 3)}.jpg`; }
 
 let toastTimer = null;
@@ -34,7 +37,7 @@ function toast(msg, ms = 3000) {
 // 孫の手ツールボックスの各ツールは同じサイト（github.io）の保存領域を共有するので、名前の頭にツール名を付けて分ける
 const SETTINGS_KEY = 'magonote.receipt-scanner.settings.v1';
 const COLORS = ['#2f7d6a', '#2b5fa8', '#b3382c', '#c06a00', '#6b4fa0', '#1f8a9c', '#a8326e', '#5b6b2a', '#4a4a4a', '#8a5a2b'];
-const DEFAULTS = { clients: [], maxEdge: 2400, quality: 0.85, autoShutter: false };
+const DEFAULTS = { clients: [], maxEdge: 2400, quality: 0.85, autoShutter: false, autoCrop: true, keepOriginal: false };
 function normalizeClient(c, i) {
   return {
     id: c.id || uid(), code: c.code || 'X', name: c.name || '', color: c.color || COLORS[i % COLORS.length],
@@ -311,18 +314,29 @@ async function capture() {
   // 手動で撮ったときも「直前に撮った画面」として覚え、自動シャッターが同じレシートを撮り直さないようにする
   lastShotFrame = sampleFrame(); lastShotAt = performance.now(); stableSince = 0;
   try {
-    const scale = Math.min(1, settings.maxEdge / Math.max(video.videoWidth, video.videoHeight));
-    const w = Math.round(video.videoWidth * scale); const h = Math.round(video.videoHeight * scale);
+    // 切り出しのため、カメラの解像度のまま取り込む（長辺4000pxまで）
+    const scale = Math.min(1, 4000 / Math.max(video.videoWidth, video.videoHeight));
     const canvas = $('#canvas');
-    canvas.width = w; canvas.height = h;
-    canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+    canvas.width = Math.round(video.videoWidth * scale); canvas.height = Math.round(video.videoHeight * scale);
+    canvas.getContext('2d', { willReadFrequently: true }).drawImage(video, 0, 0, canvas.width, canvas.height);
     const flash = $('#flash');
     flash.classList.add('on');
     requestAnimationFrame(() => requestAnimationFrame(() => flash.classList.remove('on')));
     navigator.vibrate?.(30);
-    const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', Number(settings.quality)));
+    await new Promise((r) => setTimeout(r, 30)); // 光る演出を先に出す
+    const q = Number(settings.quality);
+    const toJpeg = (cv) => new Promise((r) => cv.toBlob(r, 'image/jpeg', q));
+    let out = { canvas: ReceiptCrop.downscale(canvas, settings.maxEdge), ok: false };
+    let cropTried = false;
+    if (settings.autoCrop) {
+      cropTried = true;
+      try { out = ReceiptCrop.cropLargest(canvas, settings.maxEdge); } catch (e) { console.warn(e); }
+    }
+    const blob = await toJpeg(out.canvas);
     if (!blob) throw new Error('画像を作れませんでした');
-    await putPhoto({ id: uid(), clientId: c.id, nodeId: sel.nodeId, ym, takenAt: Date.now(), blob, w, h });
+    const original = settings.keepOriginal && out.ok ? await toJpeg(ReceiptCrop.downscale(canvas, settings.maxEdge)) : null;
+    await putPhoto({ id: uid(), clientId: c.id, nodeId: sel.nodeId, ym, takenAt: Date.now(), blob, original, cropped: out.ok, w: out.canvas.width, h: out.canvas.height });
+    if (cropTried && !out.ok) toast('レシートを見つけられなかったので、写真全体を保存しました', 2500);
     shotCount += 1;
     $('#cam-count').textContent = shotCount;
     if (thumbUrl) URL.revokeObjectURL(thumbUrl);
@@ -444,7 +458,8 @@ async function renderReview() {
     const grid = el('div', { className: 'grid' }, ...list.map((p) => {
       n += 1;
       const url = URL.createObjectURL(p.blob); reviewUrls.push(url);
-      const b = el('button', {}, el('img', { src: url, alt: `${n}枚目`, loading: 'lazy' }), el('span', { textContent: n }));
+      const b = el('button', {}, el('img', { src: url, alt: `${n}枚目`, loading: 'lazy' }), el('span', { textContent: n }),
+        ...(p.cropped === false ? [el('em', { className: 'nocrop', textContent: '未切り出し' })] : []));
       b.addEventListener('click', () => openViewer(p, url));
       return b;
     }));
@@ -467,7 +482,26 @@ function openViewer(photo, url) {
   s.value = cur;
   $('#viewer').classList.remove('hidden');
 }
-function closeViewer() { viewerPhoto = null; $('#viewer').classList.add('hidden'); $('#viewer-img').removeAttribute('src'); }
+// 確認画面で90度ずつ回転（右回り）。上下逆さ・横向きに切り出されたとき用
+async function rotateViewerPhoto() {
+  if (!viewerPhoto) return;
+  const rot = async (blob) => {
+    const bmp = await createImageBitmap(blob);
+    const cv = el('canvas', { width: bmp.height, height: bmp.width });
+    const ctx = cv.getContext('2d');
+    ctx.translate(cv.width, 0); ctx.rotate(Math.PI / 2); ctx.drawImage(bmp, 0, 0);
+    return new Promise((r) => cv.toBlob(r, 'image/jpeg', Number(settings.quality)));
+  };
+  viewerPhoto.blob = await rot(viewerPhoto.blob);
+  if (viewerPhoto.original) viewerPhoto.original = await rot(viewerPhoto.original);
+  await putPhoto(viewerPhoto);
+  await renderReview(); // 一覧を作り直してから、拡大表示用の画像を付け直す
+  if (viewerUrl) URL.revokeObjectURL(viewerUrl);
+  viewerUrl = URL.createObjectURL(viewerPhoto.blob);
+  $('#viewer-img').src = viewerUrl;
+}
+let viewerUrl = null; // 回転後の拡大表示用（一覧の作り直しで消されないよう別に持つ）
+function closeViewer() { if (viewerUrl) { URL.revokeObjectURL(viewerUrl); viewerUrl = null; } viewerPhoto = null; $('#viewer').classList.add('hidden'); $('#viewer-img').removeAttribute('src'); }
 async function movePhoto(value) {
   if (!viewerPhoto) return;
   const [clientId, nodeId] = value.split('|');
@@ -648,7 +682,7 @@ const adapters = {
           let seq = seqs.get(folder) || 1;
           let name = fileNameFor(p, c.code, seq);
           while (await findChild(token, folder, name)) { seq += 1; name = fileNameFor(p, c.code, seq); }
-          await uploadFile(token, folder, name, p.blob);
+          for (const [n, b] of filesOf(p, name)) await uploadFile(token, folder, n, b);
           seqs.set(folder, seq + 1);
           await deletePhoto(p.id); ui.done(p);
         } catch (e) {
@@ -670,7 +704,7 @@ const adapters = {
           let seq = seqs.get(key) || 1;
           let name = fileNameFor(p, c.code, seq);
           while (await localExists(dir, name)) { seq += 1; name = fileNameFor(p, c.code, seq); }
-          await localWrite(dir, name, p.blob);
+          for (const [n, b] of filesOf(p, name)) await localWrite(dir, n, b);
           seqs.set(key, seq + 1);
           await deletePhoto(p.id); ui.done(p);
         } catch (e) {
@@ -682,7 +716,7 @@ const adapters = {
   share: {
     async save(c, ym, photos, ui) {
       // 共有シートではフォルダを作れないので、分類をファイル名に入れる
-      const files = photos.map((p, i) => new File([p.blob], fileNameFor(p, c.code, i + 1, photoSegs(c, p).join('-')), { type: 'image/jpeg', lastModified: p.takenAt }));
+      const files = photos.flatMap((p, i) => filesOf(p, fileNameFor(p, c.code, i + 1, photoSegs(c, p).join('-'))).map(([n, b]) => new File([b], n, { type: 'image/jpeg', lastModified: p.takenAt })));
       if (!navigator.canShare || !navigator.canShare({ files })) throw new Error('この端末・ブラウザでは共有シートで画像を送れません。保存先を「端末に保存」にしてください');
       await ui.action(`${files.length}枚の画像を送る準備ができました。送り先のアプリ（ファイル、OneDrive、Dropboxなど）を選んでください。ファイル名に分類が入っています。`, '共有シートを開く');
       try { await navigator.share({ files, title: `${c.name} レシート ${ym}` }); } catch (e) {
@@ -698,8 +732,8 @@ const adapters = {
       const entries = photos.map((p) => {
         const dir = [`${safeCode(c.code)}_${safeSeg(c.name)}`, ...baseSegs(ym), ...photoSegs(c, p)].join('/');
         const seq = seqs.get(dir) || 1; seqs.set(dir, seq + 1);
-        return { name: `${dir}/${fileNameFor(p, c.code, seq)}`, blob: p.blob, date: p.takenAt };
-      });
+        return filesOf(p, `${dir}/${fileNameFor(p, c.code, seq)}`).map(([name, blob]) => ({ name, blob, date: p.takenAt }));
+      }).flat();
       const zip = await makeZip(entries);
       const url = URL.createObjectURL(zip);
       const a = el('a', { href: url, download: `${safeCode(c.code)}_${ym}_receipts.zip` });
@@ -774,6 +808,9 @@ function renderSettings() {
   }));
   $('#sel-maxedge').value = String(settings.maxEdge);
   $('#sel-quality').value = String(settings.quality);
+  $('#chk-crop').checked = settings.autoCrop;
+  $('#chk-original').checked = settings.keepOriginal;
+  $('#chk-original').disabled = !settings.autoCrop;
   updateGoogleStatus();
 }
 function exportSettings() {
@@ -952,6 +989,9 @@ function bind() {
   $('#sel-maxedge').addEventListener('change', (e) => { settings.maxEdge = Number(e.target.value); saveSettings(); });
   $('#sel-quality').addEventListener('change', (e) => { settings.quality = Number(e.target.value); saveSettings(); });
   $('#btn-google-logout').addEventListener('click', googleLogout);
+  $('#chk-crop').addEventListener('change', (e) => { settings.autoCrop = e.target.checked; saveSettings(); renderSettings(); });
+  $('#chk-original').addEventListener('change', (e) => { settings.keepOriginal = e.target.checked; saveSettings(); });
+  $('#btn-viewer-rotate').addEventListener('click', rotateViewerPhoto);
   $('#btn-export').addEventListener('click', exportSettings);
   $('#btn-import').addEventListener('click', () => $('#inp-import').click());
   $('#inp-import').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importSettings(f); });

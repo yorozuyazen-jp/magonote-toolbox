@@ -162,3 +162,9 @@ h2 { font-size: 15px; margin: 24px 0 8px; color: var(--main); }
 .crumbs button { flex: none; border: 1px solid var(--line); background: var(--bg); color: var(--text); border-radius: 16px; padding: 7px 12px; font-size: 14px; }
 .crumbs button.current { background: var(--client, var(--accent)); border-color: var(--client, var(--accent)); color: #fff; font-weight: 700; }
 .crumbs .sep { flex: none; color: var(--muted); padding: 0 2px; }
+
+/* 切り出し */
+.check { display: flex; gap: 10px; align-items: center; font-size: 15px; padding: 10px 0 2px; }
+.check input { width: 20px; height: 20px; }
+.grid em.nocrop { position: absolute; left: 4px; right: 4px; bottom: 4px; background: rgba(179,56,44,.9); color: #fff; font-size: 11px; font-style: normal; padding: 2px 4px; border-radius: 4px; text-align: center; }
+.grid img { object-fit: contain; background: #2a2a2a; }

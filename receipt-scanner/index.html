@@ -107,6 +107,7 @@
     <select id="sel-move"></select>
   </label>
   <div class="viewer-bar">
+    <button id="btn-viewer-rotate" class="btn">↻ 回転</button>
     <button id="btn-viewer-delete" class="btn danger">削除</button>
     <button id="btn-viewer-retake" class="btn">削除して撮り直す</button>
     <button id="btn-viewer-close" class="btn">閉じる</button>
@@ -144,6 +145,10 @@
     <ul id="client-list" class="list"></ul>
     <button id="btn-add-client" class="btn">関与先を追加</button>
     <h2>画像</h2>
+    <label class="check"><input type="checkbox" id="chk-crop"> レシートだけを切り出して傾きを直す</label>
+    <p class="muted small">黒っぽい無地の下敷きの上で撮ると、うまく切り出せます。見つからなかったときは写真全体を保存し、確認画面に「未切り出し」と表示します。</p>
+    <label class="check"><input type="checkbox" id="chk-original"> 切り出し前の写真も一緒に保存する</label>
+    <p class="muted small">「…_元画像.jpg」として同じフォルダに保存します（容量は約2倍）。</p>
     <label class="field">長辺のサイズ
       <select id="sel-maxedge">
         <option value="2000">2000px（軽め）</option>
@@ -223,6 +228,7 @@
 <canvas id="canvas" class="hidden"></canvas>
 
 <script src="config.js"></script>
+<script src="crop.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
