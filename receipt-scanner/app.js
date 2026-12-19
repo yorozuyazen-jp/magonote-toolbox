@@ -1,9 +1,9 @@
 'use strict';
 /*
  * レシートスキャナー（孫の手ツールボックス）試作版 v4
- * 流れ：関与先を選ぶ → 保存先（分類の階層）を選ぶ → 撮影 → 確認 → 保存
- * - 関与先ごとに保存先（Googleドライブ / PCのフォルダ / 共有シート / ZIP）と分類の階層を持つ
- * - 撮影した画像は「関与先・分類・年月」を付けて端末内(IndexedDB)に一時保存し、保存に成功したら消す
+ * 流れ：事業者を選ぶ → 保存先（分類の階層）を選ぶ → 撮影 → 確認 → 保存
+ * - 事業者ごとに保存先（Googleドライブ / PCのフォルダ / 共有シート / ZIP）と分類の階層を持つ
+ * - 撮影した画像は「事業者・分類・年月」を付けて端末内(IndexedDB)に一時保存し、保存に成功したら消す
  * - 画像とトークンは保存先以外の外部へ送らない。Googleのトークンはメモリのみに保持
  */
 
@@ -42,6 +42,7 @@ function normalizeClient(c, i) {
   return {
     id: c.id || uid(), code: c.code || 'X', name: c.name || '', color: c.color || COLORS[i % COLORS.length],
     dest: Object.assign({ type: 'download' }, c.dest || {}), tree: Array.isArray(c.tree) ? c.tree : [],
+    updatedAt: c.updatedAt || 0,
   };
 }
 function loadSettings() {
@@ -52,8 +53,14 @@ function loadSettings() {
   return s;
 }
 let settings = loadSettings();
-function saveSettings() {
+// 端末に書くだけ（同期の印は変えない）
+function persist() {
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { toast('設定を端末に保存できませんでした'); }
+}
+// 設定を変えたとき：変更時刻と「未同期」の印を付けて保存し、ログイン中ならGoogleドライブへの同期を予約する
+function saveSettings() {
+  settings.updatedAt = Date.now();
+  persist();
 }
 const clientById = (id) => settings.clients.find((c) => c.id === id) || null;
 const DEST_LABEL = { gdrive: 'Googleドライブ', local: 'PCのフォルダ', share: '共有シート', download: '端末に保存（ZIP）' };
@@ -62,6 +69,7 @@ function destText(client) {
   const d = client.dest;
   if (d.type === 'gdrive') return `Googleドライブ「${d.folderName || '未選択'}」${d.account ? `（${d.account}）` : ''}`;
   if (d.type === 'local') return `PCのフォルダ「${d.folderName || '未選択'}」`;
+  if (d.type === 'relay') return `共有フォルダ「${d.folderName || ''}」`;
   return DEST_LABEL[d.type];
 }
 function applyClientColor(node, client) {
@@ -99,7 +107,7 @@ function cloneTree(nodes) { return nodes.map((n) => ({ id: uid(), name: n.name, 
 // ================================================================ 一時保存（IndexedDB）
 const DB_NAME = 'magonote-receipt-scanner';
 const STORE = 'photos';
-const HANDLES = 'handles'; // PCのフォルダの指定（関与先ID → フォルダのハンドル）
+const HANDLES = 'handles'; // PCのフォルダの指定（事業者ID → フォルダのハンドル）
 const dbReady = new Promise((resolve, reject) => {
   const req = indexedDB.open(DB_NAME, 2);
   req.onupgradeneeded = () => {
@@ -136,25 +144,29 @@ async function setHandle(clientId, h) { const db = await dbReady; const t = db.t
 async function deleteHandle(clientId) { const db = await dbReady; const t = db.transaction(HANDLES, 'readwrite'); t.objectStore(HANDLES).delete(clientId); return txDone(t); }
 
 // ================================================================ 画面切り替え
-const screens = ['home', 'dest', 'camera', 'review', 'progress', 'settings', 'client'];
+const screens = ['login', 'home', 'dest', 'camera', 'review', 'progress', 'settings', 'client'];
 let currentScreen = 'home';
 function show(name) {
   if (currentScreen === 'camera' && name !== 'camera') stopCamera();
   screens.forEach((s) => $(`#screen-${s}`).classList.toggle('hidden', s !== name));
   currentScreen = name;
   window.scrollTo(0, 0);
-  ({ home: renderHome, dest: renderDest, review: renderReview, settings: renderSettings, camera: startCamera })[name]?.();
+  ({ login: renderLogin, home: renderHome, dest: renderDest, review: renderReview, settings: renderSettings, camera: startCamera })[name]?.();
 }
 
-// いま選んでいる関与先・分類・年月
+// いま選んでいる事業者・分類・年月
 const sel = { clientId: null, nodeId: null, stack: [] }; // stack = 保存先選択画面で開いている分類のID列
 let ym = currentYm();
 const selClient = () => clientById(sel.clientId);
 
-// ================================================================ 1. 関与先を選ぶ
+// ================================================================ 1. 事業者を選ぶ
 async function renderHome() {
+  renderAccountBar();
   const has = settings.clients.length > 0;
   $('#home-empty').classList.toggle('hidden', has);
+  $('#home-empty-text').textContent = isRelayMode()
+    ? 'あなたが使える事業者がまだありません。事業者フォルダのURLを登録するか、事務所や事業者からフォルダを共有してもらってから「一覧を更新」を押してください。'
+    : 'まず事業者を登録してください。';
   $('#inp-ym').value = ym;
   const meta = await allPhotosMeta();
   $('#client-cards').replaceChildren(...settings.clients.map((c) => {
@@ -209,10 +221,10 @@ async function renderDest() {
     return el('li', {}, b);
   }));
 }
-// 階層リンク：関与先一覧 › 関与先（いちばん上） › 分類 › … 。いまいる階層以外は1回のタップでそこへ移る
+// 階層リンク：事業者一覧 › 事業者（いちばん上） › 分類 › … 。いまいる階層以外は1回のタップでそこへ移る
 function renderCrumbs(c, trail) {
   const items = [
-    { label: '関与先一覧', go: () => show('home') },
+    { label: '事業者一覧', go: () => show('home') },
     { label: c.code, go: () => goToLevel([]) },
     ...trail.map((n, i) => ({ label: n.name, go: () => goToLevel(trail.slice(0, i + 1).map((x) => x.id)) })),
   ];
@@ -520,7 +532,7 @@ async function renderReview() {
 function openViewer(photo, url) {
   viewerPhoto = photo;
   $('#viewer-img').src = url;
-  // 付け替え先：すべての関与先の、選べる保存先
+  // 付け替え先：すべての事業者の、選べる保存先
   const s = $('#sel-move');
   s.replaceChildren(...settings.clients.map((c) => {
     const g = el('optgroup', { label: `${c.code} ${c.name}` });
@@ -583,17 +595,17 @@ function loadScript(src) {
   return scriptCache[src];
 }
 function googleConfigured() { return Boolean(CFG.googleClientId && CFG.googleApiKey && CFG.googleAppId); }
-// 関与先ごとに別のGoogleアカウントを使えるよう、トークンは関与先IDごとにメモリで持つ
+// 事業者ごとに別のGoogleアカウントを使えるよう、トークンは事業者IDごとにメモリで持つ
 const gTokens = new Map();
 const tokenValid = (key) => { const t = gTokens.get(key); return t && Date.now() < t.exp - 60_000; };
 // ボタンを押した直後に同期的に呼ぶこと（ログイン画面がブロックされないように）
-function getToken(key, account) {
+function getToken(key, account, scope = SCOPE) {
   if (tokenValid(key)) return Promise.resolve(gTokens.get(key).token);
-  if (!googleConfigured()) return Promise.reject(new Error('Googleドライブの設定（config.js）が入っていません'));
+  if (!CFG.googleClientId) return Promise.reject(new Error('Googleの設定（config.js の googleClientId）が入っていません'));
   const go = () => new Promise((resolve, reject) => {
     const client = google.accounts.oauth2.initTokenClient({
       client_id: CFG.googleClientId,
-      scope: SCOPE,
+      scope,
       hint: account || undefined,
       prompt: account ? '' : 'select_account',
       callback: (r) => {
@@ -608,20 +620,204 @@ function getToken(key, account) {
   });
   return window.google?.accounts?.oauth2 ? go() : loadScript('https://accounts.google.com/gsi/client').then(go);
 }
-function googleLogout() {
+// 「Googleドライブ（直接保存）」の事業者で使うトークンの鍵（ログインせずに使うとき用）
+function tokenKeyFor(clientId, account) { return [clientId, account]; }
+function revokeAll() {
   if (window.google?.accounts?.oauth2) gTokens.forEach((t) => google.accounts.oauth2.revoke(t.token, () => {}));
-  gTokens.clear(); folderCache.clear(); updateGoogleStatus();
-  toast('Googleの接続をすべて解除しました');
+  gTokens.clear(); folderCache.clear();
+}
+
+// ================================================================ 提出先（事務所のGoogleアカウントで動くGoogle Apps Script）
+// ログインした人が誰かだけをGoogleで確かめ（ドライブの権限は求めない）、事業者の一覧・設定・画像の保存は提出先に頼む。
+const RELAY = 'relay';
+const RELAY_SCOPE = 'openid email';
+// 提出先のURLは端末ごとに持つ（招待リンクやログイン画面で設定）。config.js の relayUrl は初期値
+const relayUrl = () => settings.relayUrl || CFG.relayUrl || '';
+const relayOn = () => Boolean(relayUrl() && CFG.googleClientId);
+// 提出先として受け付けるのは Google Apps Script のウェブアプリだけ（なりすましの提出先に誘導されないように）
+function validRelayUrl(u) {
+  if (/^https:\/\/script\.google\.com\/(a\/[\w.-]+\/)?macros\/s\/[\w-]+\/exec$/.test(u)) return true;
+  return location.hostname === 'localhost' && /^http:\/\/localhost:\d+\/exec$/.test(u); // 開発・試験用
+}
+async function relayInfo(u) {
+  let j;
+  try { j = await (await fetch(u)).json(); } catch { throw new Error('提出先に接続できませんでした。URLと電波の状態を確認してください'); }
+  if (!j || j.app !== 'magonote-relay') throw new Error('孫の手ツールボックスの提出先のURLではありません');
+  return j;
+}
+// 提出先を設定する（招待リンク・ログイン画面から）。ほかの事務所から切り替えるときは端末の一覧を消す
+async function setRelay(u) {
+  u = String(u || '').trim();
+  if (!validRelayUrl(u)) throw new Error('提出先のURLは「https://script.google.com/macros/s/…/exec」の形です。事務所から届いた招待リンクかURLを確認してください');
+  if (u === relayUrl()) return true;
+  const info = await relayInfo(u);
+  const office = info.office || '（事務所名なし）';
+  const switching = Boolean(settings.relayUrl && settings.account);
+  const msg = [`提出先を「${office}」にします。`, '撮影した画像は、この事務所の提出先を通して事業者フォルダに保存されます。'];
+  if (switching) msg.push(`\n※ いまの事務所（${settings.officeName || '不明'}）の一覧と、まだ保存していない画像はこの端末から消えます。`);
+  if (!confirm(msg.join('\n') + '\n\nよろしいですか？')) return false;
+  if (switching) { revokeAll(); await clearDeviceData(); }
+  settings.relayUrl = u; settings.officeName = info.office || '';
+  persist();
+  return true;
+}
+const isRelayMode = () => settings.mode === 'relay' && relayOn();
+let relayBusy = false;
+// ボタンを押した直後に同期的に呼ぶこと（ログイン画面がブロックされないように）
+function relayToken() {
+  if (tokenValid(RELAY)) return Promise.resolve(gTokens.get(RELAY).token);
+  return getToken(RELAY, settings.account?.email, RELAY_SCOPE);
+}
+async function relayCall(action, params, token) {
+  let r;
+  try {
+    // text/plain で送る（Apps Script はこの形式なら別サイトからでも受け取れる）
+    r = await fetch(relayUrl(), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action, token, ...params }) });
+  } catch { throw new Error('提出先に接続できませんでした。電波の状態を確認してください'); }
+  let j;
+  try { j = await r.json(); } catch { throw new Error(`提出先から正しい返事がありませんでした（${r.status}）`); }
+  if (!j.ok) {
+    if (j.code === 'auth') gTokens.delete(RELAY);
+    throw Object.assign(new Error(j.error || '提出先でエラーが起きました'), { code: j.code, data: j.data });
+  }
+  return j;
+}
+function wsToClient(w, i) {
+  const s = w.settings || {};
+  return normalizeClient({ id: w.id, code: s.code || '----', name: s.name || w.folderName, color: s.color || COLORS[i % COLORS.length],
+    tree: s.tree || [], updatedAt: s.updatedAt || 0, dest: { type: 'relay', folderName: w.folderName } }, i);
+}
+async function refreshWorkspaces(token) {
+  const j = await relayCall('list', {}, token);
+  settings.clients = j.workspaces.map(wsToClient);
+  settings.relayAt = Date.now();
+  persist();
+}
+// 事業者の一覧を提出先から読み直す（ボタンから）
+function refreshFlow() {
+  if (relayBusy) return;
+  const tp = relayToken();
+  relayBusy = true; renderAccountBar();
+  tp.then(refreshWorkspaces)
+    .then(() => { if (['home', 'settings', 'dest'].includes(currentScreen)) show(currentScreen); toast('事業者の一覧を更新しました'); })
+    .catch((e) => toast(e.message, 5000))
+    .finally(() => { relayBusy = false; renderAccountBar(); if (currentScreen === 'settings') updateGoogleStatus(); });
+}
+function relayText() {
+  if (relayBusy) return '更新中…';
+  if (!settings.relayAt) return 'まだ一覧を読み込んでいません';
+  const d = new Date(settings.relayAt);
+  return `一覧の更新：${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 function updateGoogleStatus() {
   const e = $('#google-status');
-  if (!googleConfigured()) e.textContent = 'config.js が未設定のため、Googleドライブは使えません。';
-  else {
-    const n = [...gTokens.keys()].filter(tokenValid).length;
-    e.textContent = n ? `${n}件の関与先でGoogleに接続中（アプリを閉じると解除されます）` : '未接続（保存時にログインを求めます）';
+  const on = isRelayMode() && settings.account;
+  $('#btn-sync-now').classList.toggle('hidden', !on);
+  $('#btn-logout').classList.toggle('hidden', !on);
+  $('#btn-login-settings').classList.toggle('hidden', Boolean(on) || !relayOn());
+  $('#btn-invite').classList.toggle('hidden', !(on && settings.account.staff));
+  $('#btn-switch-office').classList.toggle('hidden', !relayOn());
+  $('#office-status').textContent = relayOn() ? `提出先：${settings.officeName || '事務所'}（${relayUrl().replace(/^https?:\/\//, '').slice(0, 40)}…）` : '';
+  if (!relayOn()) e.textContent = '事務所の提出先が設定されていないため、事業者はこの端末だけに保存されます。';
+  else if (!on) e.textContent = 'ログインしていません。事業者はこの端末だけに保存されています。ログインすると、事務所の提出先に登録された事業者を、共有している人全員で使えます。';
+  else e.textContent = `${settings.account.email} でログイン中${settings.account.staff ? '（事務所スタッフ）' : ''}。${relayText()}`;
+  renderAccountBar();
+}
+// 事業者選択画面の上のアカウント表示
+function renderAccountBar() {
+  const bar = $('#account-bar');
+  if (!bar) return;
+  const btn = (label, fn) => { const b = el('button', { type: 'button', className: 'mini', textContent: label }); b.addEventListener('click', fn); return b; };
+  if (isRelayMode() && settings.account) {
+    bar.replaceChildren(
+      el('div', { className: 'acc' }, el('strong', { textContent: settings.account.email }), el('small', { textContent: relayText() })),
+      btn(relayBusy ? '更新中…' : '一覧を更新', refreshFlow));
+  } else {
+    bar.replaceChildren(el('div', { className: 'acc' }, el('small', { textContent: 'この端末だけに保存しています' })),
+      ...(CFG.googleClientId ? [btn('ログイン', loginFlow)] : []));
   }
 }
+// ログイン画面：どの事務所の提出先につながるかを表示（未設定ならURLを入れてもらう）
+function renderLogin() {
+  const has = relayOn();
+  $('#office-name').textContent = has ? `提出先：${settings.officeName || CFG.officeName || '事務所'}` : 'まず、事務所の提出先を設定してください';
+  $('#relay-input').classList.toggle('hidden', has && !relayEditing);
+  $('#btn-change-relay').classList.toggle('hidden', !has || relayEditing);
+  $('#btn-login').disabled = !has;
+  if (!has || relayEditing) $('#inp-relay-url').value = '';
+}
+let relayEditing = false;
+function setRelayFromInput() {
+  const btn = $('#btn-set-relay'); btn.disabled = true;
+  setRelay($('#inp-relay-url').value)
+    .then((ok) => { if (ok) { relayEditing = false; renderLogin(); toast(`提出先：${settings.officeName || '事務所'} に設定しました。ログインしてください`); } })
+    .catch((e) => toast(e.message, 6000)).finally(() => { btn.disabled = false; });
+}
+// 招待リンク：開くとこの事務所の提出先が設定された状態でアプリが開く
+function inviteLink() { return `${location.origin}${location.pathname}?relay=${encodeURIComponent(relayUrl())}`; }
+async function copyInvite() {
+  const link = inviteLink();
+  try { await navigator.clipboard.writeText(link); toast('招待リンクをコピーしました。スタッフや事業者に送ってください', 4000); } catch { prompt('この招待リンクをコピーして送ってください', link); }
+}
+async function switchOffice() {
+  if (!confirm('提出先を切り替えます。この端末から、いまの事務所の一覧とまだ保存していない画像を消して、ログイン画面に戻ります。よろしいですか？')) return;
+  revokeAll(); await clearDeviceData();
+  relayEditing = true; show('login');
+}
+// 起動時：招待リンク（?relay=…）で開かれたら提出先を設定する
+async function applyInviteFromUrl() {
+  const q = new URLSearchParams(location.search).get('relay');
+  if (!q) return;
+  history.replaceState(null, '', location.pathname);
+  try { await setRelay(q); } catch (e) { toast(e.message, 6000); }
+}
+// ログイン（ボタンを押した直後に呼ぶ）
+function loginFlow() {
+  if (!relayOn()) { show('login'); return; }
+  const tp = getToken(RELAY, settings.account?.email, RELAY_SCOPE); // ここは同期的に呼ぶ
+  const msg = $('#login-msg');
+  msg.textContent = 'Googleのログイン画面を開いています…';
+  tp.then(async (token) => {
+    msg.textContent = '提出先に確認しています…';
+    const me = await relayCall('whoami', {}, token);
+    if (settings.account && settings.account.email !== me.email) {
+      if (!confirm(`別のアカウント（${me.email}）でログインしました。\nこの端末の一覧と未保存の画像（${settings.account.email} のもの）を消して切り替えますか？`)) { gTokens.delete(RELAY); msg.textContent = ''; return; }
+      const keep = gTokens.get(RELAY); await clearDeviceData(); gTokens.set(RELAY, keep);
+    } else if (settings.mode !== 'relay' && settings.clients.length) {
+      if (!confirm('ログインすると、事業者の一覧は事務所の提出先に登録されたものに切り替わります。\nこの端末だけで登録していた事業者は使えなくなります（先に「設定を書き出す」で残せます）。続けますか？')) { gTokens.delete(RELAY); msg.textContent = ''; return; }
+    }
+    settings.account = { email: me.email, staff: Boolean(me.staff) };
+    settings.mode = 'relay';
+    if (me.office) settings.officeName = me.office;
+    await refreshWorkspaces(token);
+    msg.textContent = '';
+    show('home');
+    toast(`${me.email} でログインしました`);
+  }).catch((e) => { msg.textContent = e.message; toast(e.message, 5000); });
+}
+async function clearDeviceData() {
+  const db = await dbReady;
+  const t = db.transaction([STORE, HANDLES], 'readwrite'); t.objectStore(STORE).clear(); t.objectStore(HANDLES).clear();
+  await txDone(t);
+  try { localStorage.removeItem(SETTINGS_KEY); } catch { /* なし */ }
+  settings = loadSettings();
+}
+async function logout() {
+  const pending = (await allPhotosMeta()).length;
+  const msg = ['ログアウトします。', 'この端末から事業者の一覧を消します（事業者フォルダと保存済みの画像はそのまま残ります）。'];
+  if (pending) msg.push(`※ まだ保存していない画像 ${pending} 枚も消えます。`);
+  if (!confirm(msg.join('\n'))) return;
+  revokeAll();
+  const keep = { relayUrl: settings.relayUrl, officeName: settings.officeName };
+  await clearDeviceData();
+  Object.assign(settings, keep); persist();
+  show('login');
+  toast('ログアウトしました');
+}
+const blobToBase64 = (blob) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
+
 async function pickFolder(key, account) {
+  if (!googleConfigured()) throw new Error('Googleドライブの設定（config.js）が入っていません');
   const token = await getToken(key, account);
   await loadScript('https://apis.google.com/js/api.js');
   await new Promise((res, rej) => gapi.load('picker', { callback: res, onerror: () => rej(new Error('Pickerを読み込めませんでした')) }));
@@ -685,7 +881,7 @@ const localSupported = () => 'showDirectoryPicker' in window;
 // ボタンを押した直後に呼ぶこと（許可の確認画面を出すため）
 async function ensureLocalPermission(clientId) {
   const h = await getHandle(clientId);
-  if (!h) throw new Error('PCのフォルダが選ばれていません（設定 → 関与先）');
+  if (!h) throw new Error('PCのフォルダが選ばれていません（設定 → 事業者）');
   const opts = { mode: 'readwrite' };
   if ((await h.queryPermission?.(opts)) === 'granted') return h;
   if ((await h.requestPermission?.(opts)) === 'granted') return h;
@@ -728,7 +924,7 @@ const photoSegs = (c, p) => pathNames(c, p.nodeId).map(safeSeg);
 const adapters = {
   gdrive: {
     async save(c, ym, photos, ui, prep) {
-      if (!c.dest.folderId) throw new Error('Googleドライブのフォルダが選ばれていません（設定 → 関与先）');
+      if (!c.dest.folderId) throw new Error('Googleドライブのフォルダが選ばれていません（設定 → 事業者）');
       const token = prep;
       const seqs = new Map();
       for (const p of photos) {
@@ -782,6 +978,22 @@ const adapters = {
       for (const p of photos) { await deletePhoto(p.id); ui.done(p); }
     },
   },
+  relay: {
+    async save(c, ym, photos, ui, prep) {
+      const token = prep;
+      for (const p of photos) {
+        try {
+          const path = pathNames(c, p.nodeId); // フォルダ名の整え方は提出先が行う
+          const main = await relayCall('upload', { ws: c.id, ym, path, name: fileNameFor(p, c.code, 1), mime: 'image/jpeg', takenAt: p.takenAt, data: await blobToBase64(p.blob) }, token);
+          if (p.original) await relayCall('upload', { ws: c.id, ym, path, name: origName(main.name), keepName: true, mime: 'image/jpeg', takenAt: p.takenAt, data: await blobToBase64(p.original) }, token);
+          await deletePhoto(p.id); ui.done(p);
+        } catch (e) {
+          ui.fail(p, e);
+          if (['auth', 'forbidden', 'not-found', 'setup'].includes(e.code)) return;
+        }
+      }
+    },
+  },
   download: {
     async save(c, ym, photos, ui) {
       const seqs = new Map();
@@ -809,7 +1021,8 @@ async function startSave() {
   if (!c) return;
   // ログイン・許可の画面はタップ直後に開く必要があるので、最初に呼ぶ
   let prepPromise = null;
-  if (c.dest.type === 'gdrive') prepPromise = getToken(c.id, c.dest.account);
+  if (c.dest.type === 'gdrive') prepPromise = getToken(...tokenKeyFor(c.id, c.dest.account));
+  if (c.dest.type === 'relay') prepPromise = relayToken();
   if (c.dest.type === 'local') prepPromise = localSupported() ? ensureLocalPermission(c.id) : Promise.reject(new Error('この端末では「PCのフォルダ」に保存できません。PCのChrome・Edgeで開くか、保存先を変えてください'));
   saving = true;
   show('progress');
@@ -864,6 +1077,7 @@ function renderSettings() {
   }));
   $('#sel-maxedge').value = String(settings.maxEdge);
   $('#sel-quality').value = String(settings.quality);
+  $('#io-section').classList.toggle('hidden', isRelayMode());
   $('#chk-crop').checked = settings.autoCrop;
   $('#chk-original').checked = settings.keepOriginal;
   $('#chk-original').disabled = !settings.autoCrop;
@@ -885,33 +1099,42 @@ async function importSettings(file) {
     const data = JSON.parse(await file.text());
     if (!['magonote-receipt-scanner', 'receipt-app'].includes(data.app) || !Array.isArray(data.clients)) throw new Error('このアプリの設定ファイルではありません');
     const incoming = data.clients.map(normalizeClient);
-    const replace = settings.clients.length === 0 || confirm(`${incoming.length}件の関与先を読み込みます。\n同じ関与先コードは上書きし、それ以外は追加します。よろしいですか？`);
+    const replace = settings.clients.length === 0 || confirm(`${incoming.length}件の事業者を読み込みます。\n同じ事業者コードは上書きし、それ以外は追加します。よろしいですか？`);
     if (!replace) return;
     incoming.forEach((c) => {
       const i = settings.clients.findIndex((x) => x.code === c.code);
       if (i >= 0) { c.id = settings.clients[i].id; settings.clients[i] = c; } else settings.clients.push(c);
     });
     saveSettings(); renderSettings();
-    toast(`${incoming.length}件の関与先を読み込みました。「PCのフォルダ」の関与先は、この端末でフォルダを選び直してください`, 5000);
+    toast(`${incoming.length}件の事業者を読み込みました。「PCのフォルダ」の事業者は、この端末でフォルダを選び直してください`, 5000);
   } catch (e) { toast(`読み込めませんでした：${e.message}`, 5000); }
 }
 
-// ---------------------------------------------------------------- 関与先の編集
-let editing = null;      // 編集中の関与先（コピー）
+// ---------------------------------------------------------------- 事業者の編集
+let editing = null;      // 編集中の事業者（コピー）
 let editingHandle;       // 新しく選んだPCのフォルダ（undefined = 変更なし）
 function openClient(id) {
   const src = clientById(id);
-  editing = src ? JSON.parse(JSON.stringify(src)) : normalizeClient({ dest: { type: 'gdrive' } }, settings.clients.length);
+  editing = src ? JSON.parse(JSON.stringify(src)) : normalizeClient({ dest: { type: isRelayMode() ? 'relay' : 'gdrive' } }, settings.clients.length);
   editing.isNew = !src;
   editingHandle = undefined;
-  $('#client-title').textContent = editing.isNew ? '関与先を追加' : '関与先を編集';
+  $('#client-title').textContent = editing.isNew ? '事業者を追加' : '事業者を編集';
   $('#inp-code').value = src ? editing.code : '';
   $('#inp-name').value = editing.name;
   $('#inp-account').value = editing.dest.account || '';
   document.querySelectorAll('input[name=dest]').forEach((r) => { r.checked = r.value === editing.dest.type; });
-  $('#btn-client-delete').classList.toggle('hidden', editing.isNew);
+  const relay = isRelayMode();
+  $('#dest-section').classList.toggle('hidden', relay);
+  $('#relay-box').classList.toggle('hidden', !relay);
+  $('#relay-url-field').classList.toggle('hidden', !editing.isNew);
+  $('#inp-folder-url').value = '';
+  $('#relay-folder').classList.toggle('hidden', editing.isNew);
+  $('#relay-folder').textContent = `保存先：共有フォルダ「${editing.dest.folderName || ''}」の中の「レシートスキャナー」フォルダ`;
+  $('#btn-client-delete').textContent = relay ? '登録を解除' : '削除';
+  $('#btn-client-delete').classList.toggle('hidden', editing.isNew || (relay && !settings.account?.staff));
+  $('#btn-client-save').textContent = relay && editing.isNew ? '登録' : '保存';
   const others = settings.clients.filter((c) => c.id !== editing.id && c.tree.length);
-  $('#sel-copy-tree').replaceChildren(el('option', { value: '', textContent: others.length ? '選んでください' : '（コピーできる関与先がありません）' }),
+  $('#sel-copy-tree').replaceChildren(el('option', { value: '', textContent: others.length ? '選んでください' : '（コピーできる事業者がありません）' }),
     ...others.map((c) => el('option', { value: c.id, textContent: `${c.code} ${c.name}（分類 ${leaves(c).length}件）` })));
   renderSwatches(); renderDestBox(); renderTree();
   show('client');
@@ -979,9 +1202,10 @@ function copyTreeFrom(id) {
 async function saveClient() {
   const code = $('#inp-code').value.trim().toUpperCase();
   const name = $('#inp-name').value.trim();
-  if (!/^[A-Z0-9-]{1,10}$/.test(code)) { toast('関与先コードは英数字・ハイフンで10文字までにしてください'); return; }
-  if (!name) { toast('関与先名を入れてください'); return; }
-  if (settings.clients.some((c) => c.code === code && c.id !== editing.id)) { toast('同じ関与先コードがすでにあります'); return; }
+  if (!/^[A-Z0-9-]{1,10}$/.test(code)) { toast('事業者コードは英数字・ハイフンで10文字までにしてください'); return; }
+  if (!name) { toast('事業者名を入れてください'); return; }
+  if (settings.clients.some((c) => c.code === code && c.id !== editing.id)) { toast('同じ事業者コードがすでにあります'); return; }
+  if (isRelayMode()) { saveRelayClient(code, name); return; }
   const t = editing.dest.type;
   if (t === 'gdrive' && !editing.dest.folderId) { toast('Googleドライブのフォルダを選んでください'); return; }
   if (t === 'local' && !editingHandle && !(await getHandle(editing.id))) { toast('PCのフォルダを選んでください'); return; }
@@ -998,9 +1222,44 @@ async function saveClient() {
   editing = null;
   show('settings');
 }
+// 提出先モード：事業者フォルダの登録・設定の保存は提出先に頼む（共有している全員に反映される）
+function saveRelayClient(code, name) {
+  const url = $('#inp-folder-url').value.trim();
+  if (editing.isNew && !url) { toast('事業者フォルダのURLを貼り付けてください'); return; }
+  const tp = relayToken(); // ログイン画面が出る場合があるので先に呼ぶ
+  const payload = { code, name, color: editing.color, tree: editing.tree };
+  const btn = $('#btn-client-save'); btn.disabled = true;
+  const isNew = editing.isNew; const id = editing.id; const base = editing.updatedAt || 0;
+  tp.then(async (token) => {
+    if (isNew) {
+      const r = await relayCall('register', { folder: url, settings: payload }, token);
+      await refreshWorkspaces(token);
+      const w = r.workspace.settings;
+      if (r.workspace.existed) alert(`このフォルダにはすでに設定があったので、その設定（${w.code} ${w.name}）を引き継ぎました。`);
+      else toast(`${code} ${name} を登録しました`);
+    } else {
+      try {
+        await relayCall('saveSettings', { ws: id, settings: payload, baseUpdatedAt: base }, token);
+        toast(`${code} ${name} を保存しました（共有している全員に反映されます）`, 4000);
+      } catch (e) {
+        if (e.code !== 'conflict') throw e;
+        alert(`${e.message}\n（いま入力した内容は保存されていません。最新の設定を確認してから、もう一度変更してください）`);
+      }
+      await refreshWorkspaces(token);
+    }
+    editing = null; show('settings');
+  }).catch((e) => toast(e.message, 6000)).finally(() => { btn.disabled = false; });
+}
 async function deleteClient() {
+  if (isRelayMode()) {
+    if (!confirm(`「${editing.code} ${editing.name}」の登録を解除します。\n事務所の全員の一覧から消えます。事業者フォルダと保存済みの画像はそのまま残ります。`)) return;
+    const tp = relayToken(); const id = editing.id;
+    tp.then(async (token) => { await relayCall('unregister', { ws: id }, token); await deletePhotosOfClient(id); await refreshWorkspaces(token); editing = null; show('settings'); toast('登録を解除しました'); })
+      .catch((e) => toast(e.message, 6000));
+    return;
+  }
   const n = (await allPhotosMeta()).filter((p) => p.clientId === editing.id).length;
-  const msg = n > 0 ? `この関与先には未保存の画像が ${n} 枚あります。画像も消えます。削除しますか？` : 'この関与先を削除しますか？（保存済みのファイルは消えません）';
+  const msg = n > 0 ? `この事業者には未保存の画像が ${n} 枚あります。画像も消えます。削除しますか？` : 'この事業者を削除しますか？（保存済みのファイルは消えません）';
   if (!confirm(msg)) return;
   await deletePhotosOfClient(editing.id);
   await deleteHandle(editing.id);
@@ -1047,7 +1306,15 @@ function bind() {
   $('#btn-add-client').addEventListener('click', () => openClient(null));
   $('#sel-maxedge').addEventListener('change', (e) => { settings.maxEdge = Number(e.target.value); saveSettings(); });
   $('#sel-quality').addEventListener('change', (e) => { settings.quality = Number(e.target.value); saveSettings(); });
-  $('#btn-google-logout').addEventListener('click', googleLogout);
+  $('#btn-login').addEventListener('click', loginFlow);
+  $('#btn-set-relay').addEventListener('click', setRelayFromInput);
+  $('#btn-change-relay').addEventListener('click', () => { relayEditing = true; renderLogin(); });
+  $('#btn-invite').addEventListener('click', copyInvite);
+  $('#btn-switch-office').addEventListener('click', switchOffice);
+  $('#btn-login-settings').addEventListener('click', loginFlow);
+  $('#btn-local').addEventListener('click', () => { settings.mode = 'local'; persist(); show('home'); });
+  $('#btn-sync-now').addEventListener('click', refreshFlow);
+  $('#btn-logout').addEventListener('click', logout);
   $('#chk-crop').addEventListener('change', (e) => { settings.autoCrop = e.target.checked; saveSettings(); renderSettings(); });
   $('#chk-original').addEventListener('change', (e) => { settings.keepOriginal = e.target.checked; saveSettings(); });
   $('#btn-viewer-rotate').addEventListener('click', rotateViewerPhoto);
@@ -1059,7 +1326,7 @@ function bind() {
   document.querySelectorAll('input[name=dest]').forEach((r) => r.addEventListener('change', () => { editing.dest.type = r.value; renderDestBox(); }));
   $('#btn-pick-folder').addEventListener('click', async () => {
     try {
-      const f = await pickFolder(editing.id, $('#inp-account').value.trim());
+      const f = await pickFolder(...tokenKeyFor(editing.id, $('#inp-account').value.trim()));
       if (f) { editing.dest.folderId = f.id; editing.dest.folderName = f.name; renderDestBox(); }
     } catch (e) { toast(e.message); }
   });
@@ -1077,7 +1344,10 @@ function bind() {
 
 // ================================================================ 起動
 bind();
-show('home');
+// 招待リンクで開かれたら提出先を設定し、まだ使い方を選んでいなければログインの画面から始める
+applyInviteFromUrl().finally(() => {
+  show(CFG.googleClientId && !['local', 'relay'].includes(settings.mode) ? 'login' : 'home');
+});
 if (googleConfigured()) loadScript('https://accounts.google.com/gsi/client').catch(() => {});
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 dbReady.catch(() => toast('端末内の保存領域を開けませんでした（プライベートブラウズでは使えない場合があります）', 6000));

@@ -1,0 +1,280 @@
+/**
+ * 孫の手ツールボックス 提出先（レシートスキャナー用）  v1
+ *
+ * 事務所のGoogleアカウントで「ウェブアプリ」として公開して使います。
+ * アプリ（スマホ）はGoogleドライブに直接さわらず、この提出先に画像を渡します。
+ * 提出先は、ログインした人が誰かをGoogleに確かめ、使ってよい人なら事務所の権限で保存します。
+ *
+ * ▼ 設置するときに書き換える所は、すぐ下の CONFIG だけです。
+ */
+const CONFIG = {
+  // アプリの画面やログイン画面に出す事務所名（例：'万屋繕'、'会計事務所X'）
+  OFFICE_NAME: '',
+  // アプリのOAuthクライアントID（…apps.googleusercontent.com）。アプリの config.js の googleClientId と同じ値
+  CLIENT_ID: '',
+  // 事務所のスタッフ。ここに入っている人は、登録したすべての事業者フォルダを使えます。
+  // メールアドレス（'taro@example.jp'）か、ドメインごと（'@example.jp'）で書きます。
+  STAFF: [],
+};
+
+// ---- ここから下は書き換えない ----
+const TOOL_FOLDER = 'レシートスキャナー';
+const SETTINGS_FILE = '設定.json';
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+
+function doGet() {
+  return out_({ ok: true, app: 'magonote-relay', tool: 'receipt-scanner', version: 1, office: CONFIG.OFFICE_NAME || '' });
+}
+
+function doPost(e) {
+  try {
+    const req = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    const user = verifyUser_(req.token);
+    const handler = ACTIONS[req.action];
+    if (!handler) fail_('知らない操作です: ' + req.action, 'bad-request');
+    return out_(Object.assign({ ok: true }, handler(req, user)));
+  } catch (err) {
+    return out_({ ok: false, error: String((err && err.message) || err), code: (err && err.code) || 'error', data: (err && err.data) || null });
+  }
+}
+
+const ACTIONS = {
+  whoami: (req, user) => ({ email: user.email, staff: user.staff, office: CONFIG.OFFICE_NAME || '' }),
+  list: (req, user) => ({ workspaces: listWorkspaces_(user) }),
+  register: (req, user) => ({ workspace: register_(req, user) }),
+  unregister: (req, user) => unregister_(req, user),
+  getSettings: (req, user) => { const ws = openWorkspace_(req.ws, user); return { settings: readSettings_(ws.tool) }; },
+  saveSettings: (req, user) => ({ settings: saveSettings_(req, user) }),
+  upload: (req, user) => upload_(req, user),
+};
+
+// ================================================================ 共通
+function out_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+function fail_(message, code, data) {
+  const e = new Error(message); e.code = code; e.data = data || null; throw e;
+}
+function hash_(s) {
+  return Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, s));
+}
+function cache_() { return CacheService.getScriptCache(); }
+function lock_(fn) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
+// ================================================================ 本人確認
+// アプリがGoogleから受け取ったログイン情報（アクセストークン）をGoogleに照会し、
+// このアプリ用に発行されたものか・メールアドレスが確認済みかを確かめる。
+function verifyUser_(token) {
+  if (!CONFIG.CLIENT_ID) fail_('提出先の CLIENT_ID が設定されていません', 'setup');
+  if (!token || typeof token !== 'string') fail_('ログインが必要です', 'auth');
+  const key = 'tok:' + hash_(token);
+  const hit = cache_().get(key);
+  let email = hit;
+  if (!email) {
+    const res = UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?access_token=' + encodeURIComponent(token), { muteHttpExceptions: true });
+    if (res.getResponseCode() !== 200) fail_('ログインの有効期限が切れました。もう一度ログインしてください', 'auth');
+    const info = JSON.parse(res.getContentText());
+    if (info.aud !== CONFIG.CLIENT_ID && info.azp !== CONFIG.CLIENT_ID) fail_('このアプリ用のログインではありません', 'auth');
+    if (!info.email || String(info.email_verified) !== 'true') fail_('メールアドレスを確認できませんでした', 'auth');
+    email = String(info.email).toLowerCase();
+    cache_().put(key, email, Math.max(30, Math.min(600, Number(info.expires_in) || 300)));
+  }
+  return { email: email, staff: isStaff_(email) };
+}
+function ownerEmail_() {
+  try { return String(Session.getEffectiveUser().getEmail() || '').toLowerCase(); } catch (e) { return ''; }
+}
+function isStaff_(email) {
+  if (email && email === ownerEmail_()) return true;
+  return (CONFIG.STAFF || []).some(function (s) {
+    s = String(s).trim().toLowerCase();
+    if (!s) return false;
+    return s.charAt(0) === '@' ? email.slice(-s.length) === s : email === s;
+  });
+}
+
+// ================================================================ 利用できるか（事業者フォルダの共有メンバーか）
+// 戻り値：'editor'（使える）/ 'viewer'（見るだけ）/ ''（使えない）
+function roleOn_(folderId, user) {
+  if (user.staff) return 'editor';
+  const key = 'role:' + folderId + ':' + user.email;
+  const hit = cache_().get(key);
+  if (hit !== null && hit !== undefined) return hit;
+  let role = '';
+  let pageToken = null;
+  const domain = user.email.split('@')[1];
+  do {
+    const res = Drive.Permissions.list(folderId, { supportsAllDrives: true, pageSize: 100, pageToken: pageToken, fields: 'nextPageToken,permissions(type,role,emailAddress,domain)' });
+    (res.permissions || []).forEach(function (p) {
+      const match = (p.type === 'user' && String(p.emailAddress || '').toLowerCase() === user.email) || (p.type === 'domain' && p.domain === domain);
+      if (!match) return;
+      if (['owner', 'organizer', 'fileOrganizer', 'writer'].indexOf(p.role) >= 0) role = 'editor';
+      else if (!role) role = 'viewer';
+    });
+    pageToken = res.nextPageToken;
+  } while (pageToken);
+  cache_().put(key, role, 300);
+  return role;
+}
+
+// ================================================================ 事業者フォルダの登録簿（提出先の中に保存）
+function registry_() {
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('workspaces') || '[]'); } catch (e) { return []; }
+}
+function setRegistry_(ids) { PropertiesService.getScriptProperties().setProperty('workspaces', JSON.stringify(ids)); }
+
+function folderIdFrom_(text) {
+  text = String(text || '').trim();
+  const m = text.match(/\/folders\/([\w-]{10,})/) || text.match(/[?&]id=([\w-]{10,})/) || text.match(/^([\w-]{10,})$/);
+  if (!m) fail_('フォルダのURLを読み取れませんでした。Googleドライブでフォルダを右クリック →「リンクをコピー」したURLを貼り付けてください', 'bad-request');
+  return m[1];
+}
+function getFolder_(id) {
+  try {
+    const f = DriveApp.getFolderById(id);
+    if (f.isTrashed()) fail_('フォルダがゴミ箱に入っています', 'not-found');
+    return f;
+  } catch (e) {
+    if (e.code) throw e;
+    fail_('フォルダが見つかりません。事務所のアカウントに「編集者」で共有されているか確認してください', 'not-found');
+  }
+}
+function toolFolder_(root, create) {
+  const it = root.getFoldersByName(TOOL_FOLDER);
+  if (it.hasNext()) return it.next();
+  return create ? root.createFolder(TOOL_FOLDER) : null;
+}
+function openWorkspace_(id, user, needEdit) {
+  if (registry_().indexOf(id) < 0) fail_('登録されていない事業者です', 'not-found');
+  const role = roleOn_(id, user);
+  if (!role || (needEdit !== false && role !== 'editor')) fail_('この事業者フォルダを使う権限がありません（フォルダの共有相手ではありません）', 'forbidden');
+  const root = getFolder_(id);
+  const tool = lock_(function () { return toolFolder_(root, true); });
+  return { id: id, root: root, tool: tool, role: role };
+}
+
+function listWorkspaces_(user) {
+  const out = [];
+  registry_().forEach(function (id) {
+    try {
+      const role = roleOn_(id, user);
+      if (role !== 'editor') return;
+      const root = getFolder_(id);
+      const tool = toolFolder_(root, false);
+      out.push({ id: id, folderName: root.getName(), settings: tool ? readSettings_(tool) : defaultSettings_(root) });
+    } catch (e) { /* 共有が外れた・削除されたフォルダは一覧に出さない */ }
+  });
+  return out;
+}
+
+function register_(req, user) {
+  const id = folderIdFrom_(req.folder);
+  const root = getFolder_(id);
+  if (roleOn_(id, user) !== 'editor') fail_('このフォルダの編集者ではないため登録できません', 'forbidden');
+  return lock_(function () {
+    const tool = toolFolder_(root, true);
+    let s = readSettings_(tool);
+    const existed = Boolean(s.updatedAt); // ほかの事務所・人がすでに設定済みなら、その設定を引き継ぐ
+    if (!existed) {
+      s = cleanSettings_(Object.assign(defaultSettings_(root), req.settings || {}));
+      s.updatedAt = Date.now(); s.updatedBy = user.email;
+      writeSettings_(tool, s);
+    }
+    const ids = registry_();
+    if (ids.indexOf(id) < 0) { ids.push(id); setRegistry_(ids); }
+    return { id: id, folderName: root.getName(), settings: s, existed: existed };
+  });
+}
+function unregister_(req, user) {
+  if (!user.staff) fail_('登録の解除は事務所のスタッフだけができます', 'forbidden');
+  lock_(function () { setRegistry_(registry_().filter(function (x) { return x !== req.ws; })); });
+  return { removed: req.ws };
+}
+
+// ================================================================ 設定（事業者コード・名前・色・分類の階層）
+function defaultSettings_(root) {
+  return { app: 'magonote-receipt-scanner', kind: 'workspace', version: 1, code: '', name: root ? root.getName().replace(/^孫の手ツールボックス[（(]?|[）)]$/g, '') : '', color: '', tree: [], updatedAt: 0 };
+}
+function readSettings_(tool) {
+  const it = tool.getFilesByName(SETTINGS_FILE);
+  if (!it.hasNext()) return defaultSettings_(null);
+  try { return cleanSettings_(JSON.parse(it.next().getBlob().getDataAsString('UTF-8'))); } catch (e) { return defaultSettings_(null); }
+}
+function writeSettings_(tool, s) {
+  const text = JSON.stringify(s, null, 2);
+  const it = tool.getFilesByName(SETTINGS_FILE);
+  if (it.hasNext()) it.next().setContent(text);
+  else tool.createFile(SETTINGS_FILE, text, 'application/json');
+}
+function cleanName_(s, max) {
+  return String(s == null ? '' : s).replace(/[\\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+/, '_').trim().slice(0, max);
+}
+function cleanSettings_(s) {
+  let count = 0;
+  const tree = function (nodes, depth) {
+    if (!Array.isArray(nodes) || depth > 12) return [];
+    return nodes.slice(0, 200).map(function (n) {
+      count += 1; if (count > 1000) return null;
+      return { id: String(n.id || Utilities.getUuid()).slice(0, 64), name: cleanName_(n.name, 60) || '_', children: tree(n.children, depth + 1) };
+    }).filter(Boolean);
+  };
+  return {
+    app: 'magonote-receipt-scanner', kind: 'workspace', version: 1,
+    code: String(s.code || '').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 10),
+    name: cleanName_(s.name, 40),
+    color: /^#[0-9a-fA-F]{6}$/.test(s.color || '') ? s.color : '',
+    tree: tree(s.tree, 0),
+    updatedAt: Number(s.updatedAt) || 0,
+    updatedBy: s.updatedBy ? String(s.updatedBy).slice(0, 200) : undefined,
+  };
+}
+function saveSettings_(req, user) {
+  const ws = openWorkspace_(req.ws, user);
+  return lock_(function () {
+    const cur = readSettings_(ws.tool);
+    // ほかの人が先に変更していたら、上書きせずに知らせる
+    if (cur.updatedAt && Number(req.baseUpdatedAt || 0) !== cur.updatedAt) fail_('ほかの人が先にこの事業者の設定を変更しました。最新の設定を読み込みます', 'conflict', { settings: cur });
+    const s = cleanSettings_(req.settings || {});
+    s.updatedAt = Math.max(Date.now(), cur.updatedAt + 1); s.updatedBy = user.email;
+    writeSettings_(ws.tool, s);
+    return s;
+  });
+}
+
+// ================================================================ 画像の保存
+// 保存先：事業者フォルダ / レシートスキャナー / 年月 / 未処理 / 分類… / ファイル
+function upload_(req, user) {
+  const ws = openWorkspace_(req.ws, user);
+  if (!/^\d{4}-\d{2}$/.test(String(req.ym))) fail_('年月の形式が正しくありません', 'bad-request');
+  const segs = [req.ym, '未処理'].concat((Array.isArray(req.path) ? req.path : []).slice(0, 12).map(function (s) { return cleanName_(s, 60) || '_'; }));
+  let name = cleanName_(req.name, 120);
+  if (!/\.jpe?g$/i.test(name)) name += '.jpg';
+  const bytes = Utilities.base64Decode(String(req.data || ''));
+  if (!bytes.length) fail_('画像が空です', 'bad-request');
+  if (bytes.length > MAX_UPLOAD_BYTES) fail_('画像が大きすぎます', 'bad-request');
+  return lock_(function () {
+    // 同時に保存しても同じ名前のフォルダが二重にならないよう、フォルダ作りとファイル名の決定は順番に行う
+    let folder = ws.tool;
+    segs.forEach(function (s) {
+      const it = folder.getFoldersByName(s);
+      folder = it.hasNext() ? it.next() : folder.createFolder(s);
+    });
+    if (!req.keepName) {
+      while (folder.getFilesByName(name).hasNext()) name = bumpSeq_(name);
+    }
+    const file = folder.createFile(Utilities.newBlob(bytes, req.mime || 'image/jpeg', name));
+    const taken = req.takenAt ? Utilities.formatDate(new Date(Number(req.takenAt)), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm:ss') : '';
+    file.setDescription('撮影者: ' + user.email + (taken ? '\n撮影日時: ' + taken : '') + '\nレシートスキャナー（孫の手ツールボックス）で保存');
+    return { id: file.getId(), name: name, path: [TOOL_FOLDER].concat(segs).join('/') };
+  });
+}
+// 「…_001.jpg」→「…_002.jpg」（「_元画像」付きも同様）。連番がなければ末尾に付ける
+function bumpSeq_(name) {
+  const m = name.match(/^(.*_)(\d{3,})((?:_元画像)?\.jpe?g)$/i);
+  if (m) return m[1] + String(Number(m[2]) + 1).padStart(m[2].length, '0') + m[3];
+  return name.replace(/(\.jpe?g)$/i, '_2$1');
+}

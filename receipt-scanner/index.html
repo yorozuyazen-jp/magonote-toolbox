@@ -16,16 +16,42 @@
 </head>
 <body>
 
-<!-- 1. 関与先を選ぶ -->
+<!-- 0. ログイン -->
+<section id="screen-login" class="screen hidden">
+  <main class="pad login">
+    <img src="icons/icon-192.png" alt="" class="login-icon">
+    <h1>レシートスキャナー</h1>
+    <p class="muted">孫の手ツールボックス</p>
+    <p class="login-lead">Googleアカウントでログインすると、あなたが使える事業者（共有された事業者フォルダ）の一覧が出ます。事業者を選んで撮影すると、事務所の提出先がその事業者フォルダへ保存します。分類などの設定は、共有している人全員で共通です。</p>
+    <div id="office-box" class="card office-box">
+      <p id="office-name" class="office-name"></p>
+      <button id="btn-change-relay" class="mini hidden" type="button">別の事務所にする</button>
+      <div id="relay-input" class="hidden">
+        <label class="field">提出先のURL
+          <input id="inp-relay-url" type="url" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec">
+        </label>
+        <button id="btn-set-relay" class="btn" type="button">この提出先を使う</button>
+        <p class="muted small">事務所から届いた招待リンクを開くと、ここは自動で設定されます。</p>
+      </div>
+    </div>
+    <button id="btn-login" class="btn primary big">Googleアカウントでログイン</button>
+    <button id="btn-local" class="btn">ログインせずに使う（この端末だけに保存）</button>
+    <p id="login-msg" class="muted small"></p>
+    <p class="muted small">このアプリがGoogleに求めるのは、あなたの名前とメールアドレスの確認だけです。あなたのGoogleドライブを読み書きする権限は求めません。</p>
+  </main>
+</section>
+
+<!-- 1. 事業者を選ぶ -->
 <section id="screen-home" class="screen">
-  <header class="bar"><span></span><h1>関与先を選ぶ</h1><button id="btn-open-settings" class="icon-btn" aria-label="設定">⚙</button></header>
+  <header class="bar"><span></span><h1>事業者を選ぶ</h1><button id="btn-open-settings" class="icon-btn" aria-label="設定">⚙</button></header>
+  <div id="account-bar" class="account-bar"></div>
   <main class="pad">
     <label class="field">対象年月
       <input type="month" id="inp-ym">
     </label>
     <div id="home-empty" class="card hidden">
-      <p>まず関与先を登録してください。</p>
-      <button id="btn-first-client" class="btn primary">関与先を追加</button>
+      <p id="home-empty-text">まず事業者を登録してください。</p>
+      <button id="btn-first-client" class="btn primary">事業者を追加</button>
     </div>
     <ul id="client-cards" class="cards"></ul>
   </main>
@@ -44,7 +70,7 @@
     <ul id="node-list" class="cards"></ul>
   </main>
   <footer class="foot">
-    <button id="btn-dest-review" class="btn">この関与先の未保存を確認・保存（<span id="dest-count">0</span>枚）</button>
+    <button id="btn-dest-review" class="btn">この事業者の未保存を確認・保存（<span id="dest-count">0</span>枚）</button>
   </footer>
 </section>
 
@@ -69,7 +95,7 @@
     <div class="auto-meter"><div id="auto-bar"></div></div>
   </div>
   <div id="splash" class="splash hidden">
-    <div class="splash-label">この関与先として撮影します</div>
+    <div class="splash-label">この事業者として撮影します</div>
     <div id="splash-client" class="splash-client"></div>
     <div id="splash-path" class="splash-path"></div>
     <div id="splash-ym" class="splash-ym"></div>
@@ -91,7 +117,7 @@
     <span></span>
   </header>
   <main class="pad">
-    <p class="muted small">画像をタップすると、削除や分類・関与先の付け替えができます。</p>
+    <p class="muted small">画像をタップすると、削除や分類・事業者の付け替えができます。</p>
     <div id="review-groups"></div>
     <p id="review-empty" class="muted hidden">未保存の画像はありません。</p>
   </main>
@@ -104,7 +130,7 @@
 <!-- 拡大表示 -->
 <div id="viewer" class="viewer hidden">
   <img id="viewer-img" alt="">
-  <label class="viewer-move">分類・関与先を付け替える
+  <label class="viewer-move">分類・事業者を付け替える
     <select id="sel-move"></select>
   </label>
   <div class="viewer-bar">
@@ -133,7 +159,7 @@
   </main>
   <footer class="foot">
     <button id="btn-retry" class="btn hidden">失敗分を再試行</button>
-    <button id="btn-prog-home" class="btn primary">関与先の選択へ</button>
+    <button id="btn-prog-home" class="btn primary">事業者の選択へ</button>
   </footer>
 </section>
 
@@ -142,9 +168,9 @@
   <header class="bar"><button id="btn-settings-back" class="icon-btn" aria-label="戻る">←</button><h1>設定</h1><span></span></header>
   <main class="pad">
     <p class="muted small">レシートスキャナー（孫の手ツールボックス）　<a href="../">ツール一覧へ</a></p>
-    <h2>関与先</h2>
+    <h2>事業者</h2>
     <ul id="client-list" class="list"></ul>
-    <button id="btn-add-client" class="btn">関与先を追加</button>
+    <button id="btn-add-client" class="btn">事業者を追加</button>
     <h2>画像</h2>
     <label class="check"><input type="checkbox" id="chk-crop"> レシートだけを切り出して傾きを直す</label>
     <p class="muted small">黒っぽい無地の下敷きの上で撮ると、うまく切り出せます。見つからなかったときは写真全体を保存し、確認画面に「未切り出し」と表示します。</p>
@@ -165,31 +191,47 @@
         <option value="0.92">0.92（高画質）</option>
       </select>
     </label>
+    <div id="io-section">
     <h2>設定の書き出し・読み込み</h2>
-    <p class="muted small">PCで登録した関与先・分類を、スマホや同僚の端末に移せます。Googleのログイン情報とPCのフォルダ指定は含まれません。</p>
+    <p class="muted small">Googleにログインしていれば、設定は自動でほかの端末と共有されます。ログインせずに使うときや、同僚に設定を渡すときは、ファイルで移せます。Googleのログイン情報とPCのフォルダ指定は含まれません。</p>
     <button id="btn-export" class="btn">設定を書き出す（ファイル）</button>
     <button id="btn-import" class="btn">設定を読み込む</button>
     <input type="file" id="inp-import" accept="application/json,.json" class="hidden">
-    <h2>Google</h2>
+    </div>
+    <h2>Googleアカウント</h2>
+    <p id="office-status" class="small"></p>
     <p id="google-status" class="muted small"></p>
-    <button id="btn-google-logout" class="btn">Googleの接続をすべて解除</button>
+    <button id="btn-invite" class="btn hidden">招待リンクをコピー（スタッフ・事業者に送る）</button>
+    <button id="btn-sync-now" class="btn">事業者の一覧を更新</button>
+    <button id="btn-login-settings" class="btn">Googleアカウントでログイン</button>
+    <button id="btn-logout" class="btn danger">ログアウト（この端末の一覧を消す）</button>
+    <button id="btn-switch-office" class="btn hidden">提出先を切り替える</button>
   </main>
 </section>
 
-<!-- 関与先の編集 -->
+<!-- 事業者の編集 -->
 <section id="screen-client" class="screen hidden">
-  <header class="bar"><button id="btn-client-back" class="icon-btn" aria-label="戻る">←</button><h1 id="client-title">関与先</h1><span></span></header>
+  <header class="bar"><button id="btn-client-back" class="icon-btn" aria-label="戻る">←</button><h1 id="client-title">事業者</h1><span></span></header>
   <main class="pad">
-    <label class="field">関与先コード（英数字・ハイフン、10文字まで）
+    <label class="field">事業者コード（英数字・ハイフン、10文字まで）
       <input id="inp-code" maxlength="10" autocapitalize="characters" autocomplete="off" placeholder="A001">
     </label>
-    <label class="field">関与先名
+    <label class="field">事業者名
       <input id="inp-name" maxlength="40" autocomplete="off" placeholder="株式会社〇〇">
     </label>
     <div class="field">表示色（撮影中の見分け用）
       <div id="swatches" class="swatches"></div>
     </div>
 
+    <div id="relay-box" class="card hidden">
+      <label class="field" id="relay-url-field">事業者フォルダのURL
+        <input id="inp-folder-url" type="url" autocomplete="off" placeholder="https://drive.google.com/drive/folders/…">
+        <span class="muted small">Googleドライブでフォルダを右クリック →「共有」→「リンクをコピー」したURLを貼り付けます。フォルダは事務所のアカウントに「編集者」で共有しておいてください。</span>
+      </label>
+      <p id="relay-folder"></p>
+      <p class="muted small">ここで決めた事業者コード・名前・色・分類は、このフォルダを使う全員に共通です。</p>
+    </div>
+    <div id="dest-section">
     <h2>保存先</h2>
     <fieldset class="field">
       <label class="radio"><input type="radio" name="dest" value="gdrive"> Googleドライブ（フォルダを指定して直接保存）</label>
@@ -199,7 +241,7 @@
     </fieldset>
     <p id="local-unsupported" class="muted small hidden">この端末のブラウザは「PCのフォルダ」に対応していません（PCのChrome・Edgeのみ）。スマホでは「端末に保存」か「共有シート」を使ってください。</p>
     <div id="gdrive-box" class="card hidden">
-      <label class="field">Googleアカウント（任意。関与先のアカウントに保存するときに入力）
+      <label class="field">Googleアカウント（任意。事業者のアカウントに保存するときに入力）
         <input id="inp-account" type="email" autocomplete="off" placeholder="keiri@example.co.jp">
       </label>
       <p>フォルダ：<strong id="gdrive-folder">未選択</strong></p>
@@ -211,12 +253,13 @@
       <button id="btn-pick-local" class="btn">PCのフォルダを選ぶ</button>
     </div>
     <p class="muted small">保存先の中は「レシート/年月/未処理/分類…」の順にフォルダを自動で作ります。</p>
+    </div>
 
     <h2>分類（フォルダ分け）</h2>
-    <p class="muted small">撮影前に選ぶ保存先の階層です。例：田中 → カード → Aカード。いちばん下の分類が選べる保存先になります。分類がなければ、関与先を選ぶとすぐ撮影になります。</p>
+    <p class="muted small">撮影前に選ぶ保存先の階層です。例：田中 → カード → Aカード。いちばん下の分類が選べる保存先になります。分類がなければ、事業者を選ぶとすぐ撮影になります。</p>
     <ul id="tree-editor" class="tree"></ul>
     <button id="btn-add-root" class="btn">＋ いちばん上に分類を追加</button>
-    <label class="field">ほかの関与先の分類をコピー
+    <label class="field">ほかの事業者の分類をコピー
       <select id="sel-copy-tree"></select>
     </label>
   </main>
