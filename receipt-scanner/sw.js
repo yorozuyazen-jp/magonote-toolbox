@@ -2,7 +2,7 @@
 // Google などの外部通信はキャッシュしない。更新時は VERSION を上げる。
 // キャッシュ名の頭をツールごとに分け、ほかのツールのキャッシュは消さない
 const PREFIX = 'magonote-receipt-scanner-';
-const VERSION = `${PREFIX}v17`;
+const VERSION = `${PREFIX}v18`;
 const ASSETS = ['./', './index.html', './styles.css', './crop.js', './app.js', './config.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {

@@ -5,14 +5,15 @@
  * アプリ（スマホ）はGoogleドライブに直接さわらず、この提出先に画像を渡します。
  * 提出先は、ログインした人が誰かをGoogleに確かめ、使ってよい人なら事務所の権限で保存します。
  *
- * ▼ 導入する事務所は、このファイルを書き換える必要はありません。
- *   コピーして公開したら、アプリで提出先のURLを貼ってログインし、
+ * ▼ このファイルは書き換えずに、そのまま貼り付けて使います。
+ *   公開したら、アプリで提出先のURLを貼ってログインし、
  *   初期設定の画面で事務所名とスタッフを入れます（設置した人は自動でスタッフになります）。
- *
- * ▼ ひな形を作る人（アプリの提供者）だけが、CLIENT_ID を入れておきます。
+ *   アプリのクライアントIDは、公開しているアプリの config.js から自動で読み取ります。
  */
+// アプリの設定ファイル（ここから googleClientId を読み取る）
+const APP_CONFIG_URL = 'https://yorozuyazen-jp.github.io/magonote-toolbox/receipt-scanner/config.js';
 const CONFIG = {
-  // アプリのOAuthクライアントID（…apps.googleusercontent.com）。アプリの config.js の googleClientId と同じ値
+  // （任意）クライアントIDを直接決めたいときだけ入れる。ふだんは空のまま（上の config.js から読み取る）
   CLIENT_ID: '',
   // （任意）初期設定画面を使わずに決めたいときだけ入れる。ふだんは空のまま
   OFFICE_NAME: '',
@@ -35,7 +36,7 @@ function doGet() {
   checkOwner_();
   const o = office_();
   // 設置したアカウントも返す（アプリの確認画面に出し、偽の提出先と見分けられるようにする）
-  return out_({ ok: true, app: 'magonote-relay', tool: 'receipt-scanner', version: 3, office: o.name, configured: Boolean(o.name), owner: ownerEmail_() });
+  return out_({ ok: true, app: 'magonote-relay', tool: 'receipt-scanner', version: 4, office: o.name, configured: Boolean(o.name), owner: ownerEmail_(), issues: setupIssues_() });
 }
 
 function doPost(e) {
@@ -55,7 +56,7 @@ const ACTIONS = {
   whoami: (req, user) => {
     const o = office_();
     const isOwner = user.email === ownerEmail_();
-    return { email: user.email, staff: user.staff, owner: isOwner, office: o.name, configured: Boolean(o.name), officeStaff: isOwner ? o.staff : undefined };
+    return { email: user.email, staff: user.staff, owner: isOwner, office: o.name, configured: Boolean(o.name), officeStaff: isOwner ? o.staff : undefined, issues: setupIssues_() };
   },
   setupOffice: (req, user) => ({ office: setupOffice_(req, user) }),
   list: (req, user) => ({ workspaces: listWorkspaces_(user) }),
@@ -87,7 +88,8 @@ function lock_(fn) {
 // アプリがGoogleから受け取ったログイン情報（アクセストークン）をGoogleに照会し、
 // このアプリ用に発行されたものか・メールアドレスが確認済みかを確かめる。
 function verifyUser_(token) {
-  if (!CONFIG.CLIENT_ID) fail_('提出先の CLIENT_ID が設定されていません', 'setup');
+  const cid = clientId_();
+  if (!cid) fail_('アプリのクライアントIDを読み取れませんでした（' + APP_CONFIG_URL + '）', 'setup');
   if (!token || typeof token !== 'string') fail_('ログインが必要です', 'auth');
   const h = hash_(token);
   const key = 'tok:' + h;
@@ -100,15 +102,45 @@ function verifyUser_(token) {
     const res = UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?access_token=' + encodeURIComponent(token), { muteHttpExceptions: true });
     if (res.getResponseCode() !== 200) bad('ログインの有効期限が切れました。もう一度ログインしてください');
     const info = JSON.parse(res.getContentText());
-    if (info.aud !== CONFIG.CLIENT_ID && info.azp !== CONFIG.CLIENT_ID) bad('このアプリ用のログインではありません');
+    if (info.aud !== cid && info.azp !== cid) bad('このアプリ用のログインではありません');
     if (!info.email || String(info.email_verified) !== 'true') bad('メールアドレスを確認できませんでした');
     email = String(info.email).toLowerCase();
     cache_().put(key, email, Math.max(30, Math.min(600, Number(info.expires_in) || 300)));
   }
   return { email: email, staff: isStaff_(email) };
 }
+// 提出先を設置したアカウント（このスクリプトを公開した人）のメールアドレス。
+// Session で取れない環境があるので、取れなければ「マイドライブの持ち主」から調べる
 function ownerEmail_() {
-  try { return String(Session.getEffectiveUser().getEmail() || '').toLowerCase(); } catch (e) { return ''; }
+  let e = '';
+  try { e = String(Session.getEffectiveUser().getEmail() || ''); } catch (err) { e = ''; }
+  if (!e) {
+    const hit = cache_().get('owner-email');
+    if (hit) return hit;
+    try { e = String(DriveApp.getRootFolder().getOwner().getEmail() || ''); } catch (err) { e = ''; }
+    if (e) cache_().put('owner-email', e.toLowerCase(), 21600);
+  }
+  return e.toLowerCase();
+}
+// アプリのクライアントID：CONFIG にあればそれを、なければ公開中のアプリの config.js から読み取る（6時間覚えておく）
+function clientId_() {
+  if (CONFIG.CLIENT_ID) return CONFIG.CLIENT_ID;
+  const hit = cache_().get('client-id');
+  if (hit) return hit;
+  try {
+    const res = UrlFetchApp.fetch(APP_CONFIG_URL, { muteHttpExceptions: true });
+    const m = res.getResponseCode() === 200 && res.getContentText().match(/googleClientId["']?\s*:\s*["']([\w.-]+\.apps\.googleusercontent\.com)["']/);
+    if (m) { cache_().put('client-id', m[1], 21600); return m[1]; }
+  } catch (e) { /* 読めなければ空 */ }
+  return '';
+}
+// 設置のしかたに問題がないか（アプリに知らせて、分かりやすく表示してもらう）
+function setupIssues_() {
+  const out = [];
+  if (!clientId_()) out.push('client-id');
+  if (typeof Drive === 'undefined' || !Drive.Permissions) out.push('drive-service');
+  if (!ownerEmail_()) out.push('owner');
+  return out;
 }
 function isStaff_(email) {
   if (email && email === ownerEmail_()) return true;

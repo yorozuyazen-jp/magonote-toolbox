@@ -707,12 +707,23 @@ async function relayInfo(u) {
   if (!j || j.app !== 'magonote-relay') throw new Error('孫の手ツールボックスの提出先のURLではありません');
   return j;
 }
+// 提出先の置き方に問題があるときの説明（提出先が知らせてくる）
+const ISSUE_TEXT = {
+  'client-id': 'Code.gs の CLIENT_ID が空です。アプリの googleClientId と同じ値を入れて、公開し直してください。',
+  'drive-service': 'appsscript.json が差し替えられていません（ドライブの拡張サービスが無効です）。relay/appsscript.json の中身に置き換えて、公開し直してください。',
+  owner: '提出先を置いたアカウントを確認できません。appsscript.json が relay/appsscript.json と同じか確かめ、「デプロイを管理」→「新バージョン」で公開し直して、出てきた許可の画面で許可してください。',
+};
+function issuesMessage(list) {
+  if (!list || !list.length) return '';
+  return '提出先の設置に問題があります（設置した人が直してください）：\n' + list.map((k) => '・' + (ISSUE_TEXT[k] || k)).join('\n');
+}
 // 提出先を設定する（招待リンク・ログイン画面から）。ほかの事務所から切り替えるときは端末の一覧を消す
 async function setRelay(u) {
   u = String(u || '').trim();
   if (!validRelayUrl(u)) throw new Error('提出先のURLは「https://script.google.com/macros/s/…/exec」の形です。事務所から届いた招待リンクかURLを確認してください');
   if (u === relayUrl()) return true;
   const info = await relayInfo(u);
+  if (info.issues && info.issues.length) toast(issuesMessage(info.issues), 9000);
   const office = info.office || '（まだ事務所名が決まっていない提出先）';
   const switching = Boolean(settings.relayUrl && settings.account);
   const msg = [`提出先を「${office}」にします。`];
@@ -845,6 +856,8 @@ function loginFlow() {
   tp.then(async (token) => {
     msg.textContent = '提出先に確認しています…';
     const me = await relayCall('whoami', {}, token);
+    if (!me.email) throw new Error('提出先から正しい返事がありませんでした。提出先のURLと、提出先が最新のものか確かめてください');
+    if (me.issues && me.issues.length && !me.configured) throw new Error(issuesMessage(me.issues));
     if (settings.account && settings.account.email !== me.email) {
       if (!confirm(`別のアカウント（${me.email}）でログインしました。\nこの端末の一覧と未保存の画像（${settings.account.email} のもの）を消して切り替えますか？`)) { gTokens.delete(RELAY); msg.textContent = ''; return; }
       const keep = gTokens.get(RELAY); await clearDeviceData(); gTokens.set(RELAY, keep);
