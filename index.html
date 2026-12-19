@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f3d36">
+<meta name="referrer" content="no-referrer">
+<title>孫の手ツールボックス</title>
+<link rel="icon" href="receipt-scanner/icons/icon-192.png">
+<style>
+  :root { --main: #1f3d36; --accent: #2f7d6a; --bg: #f6f5f1; --line: #dddad2; --muted: #6b6b66; --text: #1d1d1b;
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); }
+  header { background: var(--main); color: #fff; padding: calc(env(safe-area-inset-top) + 28px) 20px 26px; }
+  header h1 { margin: 0; font-size: 24px; letter-spacing: .04em; }
+  header p { margin: 8px 0 0; font-size: 14px; opacity: .85; line-height: 1.6; }
+  main { max-width: 720px; margin: 0 auto; padding: 20px 16px 40px; }
+  h2 { font-size: 15px; color: var(--main); margin: 8px 0 12px; }
+  .tools { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
+  .tool { display: flex; gap: 14px; align-items: center; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 16px; text-decoration: none; color: inherit; }
+  .tool img { width: 56px; height: 56px; border-radius: 12px; flex: none; }
+  .tool .name { font-weight: 700; font-size: 17px; }
+  .tool .desc { font-size: 13px; color: var(--muted); margin-top: 4px; line-height: 1.5; }
+  .tool .tag { display: inline-block; font-size: 11px; background: #fff7d6; border: 1px solid #f2c744; border-radius: 10px; padding: 1px 8px; margin-left: 6px; vertical-align: 2px; font-weight: 600; }
+  .tool .chev { margin-left: auto; font-size: 24px; color: var(--muted); }
+  .note { font-size: 13px; color: var(--muted); line-height: 1.7; margin-top: 24px; }
+  footer { text-align: center; font-size: 12px; color: var(--muted); padding: 0 16px calc(env(safe-area-inset-bottom) + 24px); }
+</style>
+</head>
+<body>
+<header>
+  <h1>孫の手ツールボックス</h1>
+  <p>会計事務所・経理の「あと少し」に手が届く、小さな便利ツール集</p>
+</header>
+<main>
+  <h2>ツール</h2>
+  <ul class="tools">
+    <li>
+      <a class="tool" href="receipt-scanner/">
+        <img src="receipt-scanner/icons/icon-192.png" alt="">
+        <div>
+          <div class="name">レシートスキャナー<span class="tag">試作版</span></div>
+          <div class="desc">レシートをスマホで連続撮影し、関与先・分類ごとのフォルダ（Googleドライブ・PCのフォルダなど）へまとめて保存します。</div>
+        </div>
+        <span class="chev">›</span>
+      </a>
+    </li>
+  </ul>
+  <p class="note">
+    ツールは順次追加します。<br>
+    どのツールも、入力したデータや画像はお使いの端末と、ご自身で選んだ保存先にだけ保存されます。このサイトのサーバーには送られません。
+  </p>
+</main>
+<footer>孫の手ツールボックス ／ 万屋繕</footer>
+</body>
+</html>

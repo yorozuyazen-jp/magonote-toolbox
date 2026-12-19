@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f3d36">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="referrer" content="no-referrer">
+<title>レシートスキャナー｜孫の手ツールボックス</title>
+<meta name="apple-mobile-web-app-title" content="レシートスキャナー">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- 1. 関与先を選ぶ -->
+<section id="screen-home" class="screen">
+  <header class="bar"><span></span><h1>関与先を選ぶ</h1><button id="btn-open-settings" class="icon-btn" aria-label="設定">⚙</button></header>
+  <main class="pad">
+    <label class="field">対象年月
+      <input type="month" id="inp-ym">
+    </label>
+    <div id="home-empty" class="card hidden">
+      <p>まず関与先を登録してください。</p>
+      <button id="btn-first-client" class="btn primary">関与先を追加</button>
+    </div>
+    <ul id="client-cards" class="cards"></ul>
+  </main>
+</section>
+
+<!-- 2. 保存先（分類）を選ぶ -->
+<section id="screen-dest" class="screen hidden">
+  <header id="dest-bar" class="bar client-bar">
+    <button id="btn-dest-back" class="icon-btn" aria-label="戻る">←</button>
+    <div class="bar-title"><div id="dest-client" class="bar-main"></div><div id="dest-path" class="bar-sub"></div></div>
+    <span></span>
+  </header>
+  <main class="pad">
+    <nav id="crumbs" class="crumbs" aria-label="階層"></nav>
+    <p id="dest-guide" class="muted small">保存先を選んでください</p>
+    <ul id="node-list" class="cards"></ul>
+  </main>
+  <footer class="foot">
+    <button id="btn-dest-review" class="btn">この関与先の未保存を確認・保存（<span id="dest-count">0</span>枚）</button>
+  </footer>
+</section>
+
+<!-- 3. 撮影 -->
+<section id="screen-camera" class="screen dark hidden">
+  <video id="video" playsinline muted autoplay></video>
+  <div id="guide" class="guide" aria-hidden="true"></div>
+  <div id="flash" class="flash"></div>
+  <div id="tap-layer" class="tap-layer" aria-label="画面をタップして撮影"></div>
+  <div id="cam-banner" class="cam-banner">
+    <button id="btn-cam-close" class="icon-btn light" aria-label="閉じる">✕</button>
+    <div class="bar-title"><div id="cam-client" class="bar-main"></div><div id="cam-path" class="bar-sub"></div></div>
+    <span></span>
+  </div>
+  <div class="cam-tools">
+    <button id="btn-torch" class="icon-btn light hidden" aria-label="ライト">💡</button>
+    <button id="btn-auto" class="auto-btn" aria-pressed="false">自動 OFF</button>
+  </div>
+  <div id="auto-status" class="auto-status hidden">
+    <span id="auto-text"></span>
+    <div class="auto-meter"><div id="auto-bar"></div></div>
+  </div>
+  <div id="splash" class="splash hidden">
+    <div class="splash-label">この関与先として撮影します</div>
+    <div id="splash-client" class="splash-client"></div>
+    <div id="splash-path" class="splash-path"></div>
+    <div id="splash-ym" class="splash-ym"></div>
+  </div>
+  <p id="tap-hint" class="tap-hint">画面のどこをタップしても撮影できます</p>
+  <p id="cam-error" class="cam-error hidden"></p>
+  <div class="cam-bottom">
+    <button id="cam-thumb" class="thumb" aria-label="確認画面へ"><img id="cam-thumb-img" alt=""></button>
+    <button id="btn-shutter" class="shutter" aria-label="撮影"></button>
+    <button id="btn-cam-done" class="btn light">完了<br><span id="cam-count">0</span>枚</button>
+  </div>
+</section>
+
+<!-- 4. 確認 -->
+<section id="screen-review" class="screen hidden">
+  <header id="review-bar" class="bar client-bar">
+    <button id="btn-review-back" class="icon-btn" aria-label="戻る">←</button>
+    <div class="bar-title"><div id="review-client" class="bar-main"></div><div id="review-sub" class="bar-sub"></div></div>
+    <span></span>
+  </header>
+  <main class="pad">
+    <p class="muted small">画像をタップすると、削除や分類・関与先の付け替えができます。</p>
+    <div id="review-groups"></div>
+    <p id="review-empty" class="muted hidden">未保存の画像はありません。</p>
+  </main>
+  <footer class="foot">
+    <button id="btn-review-camera" class="btn">撮影に戻る</button>
+    <button id="btn-save" class="btn primary">保存する</button>
+  </footer>
+</section>
+
+<!-- 拡大表示 -->
+<div id="viewer" class="viewer hidden">
+  <img id="viewer-img" alt="">
+  <label class="viewer-move">分類・関与先を付け替える
+    <select id="sel-move"></select>
+  </label>
+  <div class="viewer-bar">
+    <button id="btn-viewer-delete" class="btn danger">削除</button>
+    <button id="btn-viewer-retake" class="btn">削除して撮り直す</button>
+    <button id="btn-viewer-close" class="btn">閉じる</button>
+  </div>
+</div>
+
+<!-- 5. 保存の進捗 -->
+<section id="screen-progress" class="screen hidden">
+  <header id="prog-bar-head" class="bar client-bar">
+    <span></span>
+    <div class="bar-title"><div id="prog-client" class="bar-main"></div><div id="prog-dest" class="bar-sub"></div></div>
+    <span></span>
+  </header>
+  <main class="pad">
+    <div class="progress"><div id="prog-bar"></div></div>
+    <p id="prog-text">準備中…</p>
+    <div id="prog-action" class="hidden">
+      <p id="prog-action-msg"></p>
+      <button id="btn-prog-action" class="btn primary"></button>
+    </div>
+    <ul id="prog-errors" class="errors"></ul>
+  </main>
+  <footer class="foot">
+    <button id="btn-retry" class="btn hidden">失敗分を再試行</button>
+    <button id="btn-prog-home" class="btn primary">関与先の選択へ</button>
+  </footer>
+</section>
+
+<!-- 設定 -->
+<section id="screen-settings" class="screen hidden">
+  <header class="bar"><button id="btn-settings-back" class="icon-btn" aria-label="戻る">←</button><h1>設定</h1><span></span></header>
+  <main class="pad">
+    <p class="muted small">レシートスキャナー（孫の手ツールボックス）　<a href="../">ツール一覧へ</a></p>
+    <h2>関与先</h2>
+    <ul id="client-list" class="list"></ul>
+    <button id="btn-add-client" class="btn">関与先を追加</button>
+    <h2>画像</h2>
+    <label class="field">長辺のサイズ
+      <select id="sel-maxedge">
+        <option value="2000">2000px（軽め）</option>
+        <option value="2400">2400px（標準）</option>
+        <option value="3000">3000px（細かい文字向け）</option>
+      </select>
+    </label>
+    <label class="field">画質
+      <select id="sel-quality">
+        <option value="0.75">0.75（軽め）</option>
+        <option value="0.85">0.85（標準）</option>
+        <option value="0.92">0.92（高画質）</option>
+      </select>
+    </label>
+    <h2>設定の書き出し・読み込み</h2>
+    <p class="muted small">PCで登録した関与先・分類を、スマホや同僚の端末に移せます。Googleのログイン情報とPCのフォルダ指定は含まれません。</p>
+    <button id="btn-export" class="btn">設定を書き出す（ファイル）</button>
+    <button id="btn-import" class="btn">設定を読み込む</button>
+    <input type="file" id="inp-import" accept="application/json,.json" class="hidden">
+    <h2>Google</h2>
+    <p id="google-status" class="muted small"></p>
+    <button id="btn-google-logout" class="btn">Googleの接続をすべて解除</button>
+  </main>
+</section>
+
+<!-- 関与先の編集 -->
+<section id="screen-client" class="screen hidden">
+  <header class="bar"><button id="btn-client-back" class="icon-btn" aria-label="戻る">←</button><h1 id="client-title">関与先</h1><span></span></header>
+  <main class="pad">
+    <label class="field">関与先コード（英数字・ハイフン、10文字まで）
+      <input id="inp-code" maxlength="10" autocapitalize="characters" autocomplete="off" placeholder="A001">
+    </label>
+    <label class="field">関与先名
+      <input id="inp-name" maxlength="40" autocomplete="off" placeholder="株式会社〇〇">
+    </label>
+    <div class="field">表示色（撮影中の見分け用）
+      <div id="swatches" class="swatches"></div>
+    </div>
+
+    <h2>保存先</h2>
+    <fieldset class="field">
+      <label class="radio"><input type="radio" name="dest" value="gdrive"> Googleドライブ（フォルダを指定して直接保存）</label>
+      <label class="radio" id="radio-local"><input type="radio" name="dest" value="local"> PCのフォルダ（PCのChrome・Edgeで直接保存）</label>
+      <label class="radio"><input type="radio" name="dest" value="share"> 共有シート（OneDrive・Dropbox・ファイルアプリなどへ送る）</label>
+      <label class="radio"><input type="radio" name="dest" value="download"> 端末に保存（ZIPでダウンロード）</label>
+    </fieldset>
+    <p id="local-unsupported" class="muted small hidden">この端末のブラウザは「PCのフォルダ」に対応していません（PCのChrome・Edgeのみ）。スマホでは「端末に保存」か「共有シート」を使ってください。</p>
+    <div id="gdrive-box" class="card hidden">
+      <label class="field">Googleアカウント（任意。関与先のアカウントに保存するときに入力）
+        <input id="inp-account" type="email" autocomplete="off" placeholder="keiri@example.co.jp">
+      </label>
+      <p>フォルダ：<strong id="gdrive-folder">未選択</strong></p>
+      <p id="gdrive-unconfigured" class="warn small hidden">config.js にGoogleの設定が入っていないため使えません（README参照）。</p>
+      <button id="btn-pick-folder" class="btn">フォルダを選ぶ</button>
+    </div>
+    <div id="local-box" class="card hidden">
+      <p>フォルダ：<strong id="local-folder">未選択</strong></p>
+      <button id="btn-pick-local" class="btn">PCのフォルダを選ぶ</button>
+    </div>
+    <p class="muted small">保存先の中は「レシート/年月/未処理/分類…」の順にフォルダを自動で作ります。</p>
+
+    <h2>分類（フォルダ分け）</h2>
+    <p class="muted small">撮影前に選ぶ保存先の階層です。例：田中 → カード → Aカード。いちばん下の分類が選べる保存先になります。分類がなければ、関与先を選ぶとすぐ撮影になります。</p>
+    <ul id="tree-editor" class="tree"></ul>
+    <button id="btn-add-root" class="btn">＋ いちばん上に分類を追加</button>
+    <label class="field">ほかの関与先の分類をコピー
+      <select id="sel-copy-tree"></select>
+    </label>
+  </main>
+  <footer class="foot">
+    <button id="btn-client-delete" class="btn danger">削除</button>
+    <button id="btn-client-save" class="btn primary">保存</button>
+  </footer>
+</section>
+
+<div id="toast" class="toast hidden"></div>
+<canvas id="canvas" class="hidden"></canvas>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
