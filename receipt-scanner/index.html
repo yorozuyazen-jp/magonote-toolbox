@@ -133,8 +133,10 @@
   <label class="viewer-move">分類・事業者を付け替える
     <select id="sel-move"></select>
   </label>
+  <label id="viewer-group" class="viewer-group hidden"><input type="checkbox" id="chk-viewer-group" checked> <span id="viewer-group-text">まとめ撮りの全部を一緒に回す</span></label>
   <div class="viewer-bar">
-    <button id="btn-viewer-rotate" class="btn">↻ 回転</button>
+    <button id="btn-viewer-rotate-l" class="btn">↺ 左に回す</button>
+    <button id="btn-viewer-rotate" class="btn">↻ 右に回す</button>
     <button id="btn-viewer-delete" class="btn danger">削除</button>
     <button id="btn-viewer-retake" class="btn">削除して撮り直す</button>
     <button id="btn-viewer-close" class="btn">閉じる</button>
@@ -176,6 +178,8 @@
     <p class="muted small">黒っぽい無地の下敷きの上で撮ると、うまく切り出せます。見つからなかったときは写真全体を保存し、確認画面に「未切り出し」と表示します。</p>
     <label class="check"><input type="checkbox" id="chk-multi"> 何枚か並べて撮ったら、1枚ずつ切り出す</label>
     <p class="muted small">レシートどうしを少し離して並べてください。上の段から、左から順に1枚ずつの画像として保存します（撮影画面に順番が出ます）。</p>
+    <label class="check"><input type="checkbox" id="chk-rotate"> 横向きに写ったレシートを、自動で縦向きに直す</label>
+    <p class="muted small">スマホを横に持って撮ったときや、レシートを横向きに置いたときに使います。回す向きが逆だったときは、確認画面で上下を直すと、次から逆向きに回すよう覚えます。横長の領収証をよく撮るときはオフにしてください。</p>
     <label class="check"><input type="checkbox" id="chk-original"> 切り出し前の写真も一緒に保存する</label>
     <p class="muted small">「…_元画像.jpg」として同じフォルダに保存します（容量は約2倍）。</p>
     <p id="crop-status" class="muted small"></p>
@@ -246,7 +250,7 @@
     <div id="relay-box" class="card hidden">
       <label class="field" id="relay-url-field">事業者フォルダのURL
         <input id="inp-folder-url" type="url" autocomplete="off" placeholder="https://drive.google.com/drive/folders/…">
-        <span class="muted small">Googleドライブでフォルダを右クリック →「共有」→「リンクをコピー」したURLを貼り付けます。フォルダは事務所のアカウントに「編集者」で共有しておいてください。</span>
+        <span class="muted small">Googleドライブでフォルダを右クリック →「共有」→「リンクをコピー」したURLを貼り付けます。フォルダの名前は「孫の手ツールボックス（事業者名）」にし、事務所のアカウントに「編集者」で共有しておいてください。</span>
       </label>
       <p id="relay-folder"></p>
       <p class="muted small">ここで決めた事業者コード・名前・色・分類は、このフォルダを使う全員に共通です。</p>

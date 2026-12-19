@@ -37,7 +37,7 @@ function toast(msg, ms = 3000) {
 // 孫の手ツールボックスの各ツールは同じサイト（github.io）の保存領域を共有するので、名前の頭にツール名を付けて分ける
 const SETTINGS_KEY = 'magonote.receipt-scanner.settings.v1';
 const COLORS = ['#2f7d6a', '#2b5fa8', '#b3382c', '#c06a00', '#6b4fa0', '#1f8a9c', '#a8326e', '#5b6b2a', '#4a4a4a', '#8a5a2b'];
-const DEFAULTS = { clients: [], maxEdge: 2400, quality: 0.85, autoShutter: false, autoCrop: true, multiCrop: true, keepOriginal: false };
+const DEFAULTS = { clients: [], maxEdge: 2400, quality: 0.85, autoShutter: false, autoCrop: true, multiCrop: true, autoRotate: true, sideRotate: 270, keepOriginal: false };
 function normalizeClient(c, i) {
   return {
     id: c.id || uid(), code: c.code || 'X', name: c.name || '', color: c.color || COLORS[i % COLORS.length],
@@ -339,14 +339,16 @@ async function capture() {
     await new Promise((r) => setTimeout(r, 30)); // 光る演出を先に出す
     const q = Number(settings.quality);
     const toJpeg = (cv) => new Promise((r) => cv.toBlob(r, 'image/jpeg', q));
-    let quads = [];
+    let quads = []; let rot = 0;
     let cropTried = false; let cropError = '';
     const t0 = performance.now();
     if (settings.autoCrop) {
       cropTried = true;
       try {
-        // 複数枚モードなら見つかったレシートをすべて（読む順に）、そうでなければ一番大きい1枚
-        quads = settings.multiCrop ? ReceiptCrop.findAll(canvas).map((f) => f.quad) : ReceiptCrop.detect(canvas).slice(0, 1).map((f) => f.quad);
+        // 複数枚モードなら見つかったレシートをすべて、そうでなければ一番大きい1枚
+        const found = settings.multiCrop ? ReceiptCrop.pickAll(ReceiptCrop.detect(canvas)) : ReceiptCrop.detect(canvas).slice(0, 1);
+        rot = sideRot(found);
+        quads = ReceiptCrop.orderFound(found, rot, canvas.width, canvas.height).map((f) => f.quad); // 縦向きに直したあとの読む順
       } catch (e) { cropError = e?.message || String(e); console.warn(e); }
     }
     const takenAt = Date.now();
@@ -357,11 +359,14 @@ async function capture() {
     let lastBlob = null; let outSize = '';
     for (let i = 0; i < pieces.length; i++) {
       let cv;
-      try { cv = pieces[i] ? ReceiptCrop.warpQuad(canvas, pieces[i], settings.maxEdge) : ReceiptCrop.downscale(canvas, settings.maxEdge); } catch (e) { cropError = e?.message || String(e); console.warn(e); continue; }
+      try {
+        cv = pieces[i] ? ReceiptCrop.warpQuad(canvas, pieces[i], settings.maxEdge) : ReceiptCrop.downscale(canvas, settings.maxEdge);
+        if (rot && pieces[i]) { const r = ReceiptCrop.rotateCanvas(cv, rot); cv.width = 0; cv.height = 0; cv = r; }
+      } catch (e) { cropError = e?.message || String(e); console.warn(e); continue; }
       const blob = await toJpeg(cv);
       if (!blob) throw new Error('画像を作れませんでした');
       await putPhoto({ id: uid(), clientId: c.id, nodeId: sel.nodeId, ym, takenAt: takenAt + i, blob, original: i === 0 ? original : null, cropped: Boolean(pieces[i]),
-        groupId, part: groupId ? i + 1 : undefined, parts: groupId ? pieces.length : undefined, w: cv.width, h: cv.height });
+        groupId, part: groupId ? i + 1 : undefined, parts: groupId ? pieces.length : undefined, autoRot: pieces[i] && rot ? rot : 0, userRot: 0, w: cv.width, h: cv.height });
       outSize = outSize || `${cv.width}×${cv.height}`;
       if (cv !== canvas) { cv.width = 0; cv.height = 0; } // メモリを早めに解放
       lastBlob = blob; shotCount += 1;
@@ -370,7 +375,8 @@ async function capture() {
       ms: Math.round(performance.now() - t0), cam: `${video.videoWidth}×${video.videoHeight}`, out: outSize, sep: window.__cropDebug?.sep };
     if (!lastBlob) throw new Error(cropError || '画像を作れませんでした');
     if (cropError) toast(`切り出し中にエラーが起きました（${cropError}）`, 5000);
-    else if (quads.length > 1) toast(`${quads.length}枚のレシートを切り出しました`, 2500);
+    else if (quads.length > 1) toast(`${quads.length}枚のレシートを切り出しました${rot ? '（縦向きに直しました）' : ''}`, 2500);
+    else if (rot) toast('横向きだったので、縦向きに直しました', 2000);
     else if (cropTried && !quads.length) toast('レシートを見つけられなかったので、写真全体を保存しました', 2500);
     $('#cam-count').textContent = shotCount;
     if (thumbUrl) URL.revokeObjectURL(thumbUrl);
@@ -381,6 +387,12 @@ async function capture() {
   } finally {
     busy = false;
   }
+}
+// 横向きに写っているか（多数決）。横向きなら、縦向きに直すための回転角（右回り）を返す
+function sideRot(found) {
+  if (!settings.autoRotate || !found.length) return 0;
+  const n = found.filter((f) => ReceiptCrop.isSideways(f.quad)).length;
+  return n * 2 > found.length ? (settings.sideRotate === 90 ? 90 : 270) : 0;
 }
 function camClose() { const c = selClient(); show(c && c.tree.length ? 'dest' : 'home'); }
 
@@ -445,7 +457,10 @@ function liveTick() {
     try {
       const found = ReceiptCrop.detect(previewCanvas, AUTO.previewSize);
       q = found[0]?.quad || null; // 撮影のタイミングは一番大きいレシートで判断する
-      all = settings.autoCrop && settings.multiCrop ? ReceiptCrop.orderFound(found).map((f) => f.quad) : (q ? [q] : []);
+      if (settings.autoCrop && settings.multiCrop) {
+        const picked = ReceiptCrop.pickAll(found);
+        all = ReceiptCrop.orderFound(picked, sideRot(picked), previewCanvas.width, previewCanvas.height).map((f) => f.quad);
+      } else all = q ? [q] : [];
     } catch (e) { console.warn(e); }
     liveQuad = q;
     let stableFor = 0; let diff = null;
@@ -557,6 +572,8 @@ async function renderReview() {
 }
 function openViewer(photo, url) {
   viewerPhoto = photo;
+  $('#viewer-group').classList.toggle('hidden', !photo.groupId);
+  if (photo.groupId) { $('#chk-viewer-group').checked = true; $('#viewer-group-text').textContent = `まとめ撮りの${photo.parts}枚を一緒に回す`; }
   $('#viewer-img').src = url;
   // 付け替え先：すべての事業者の、選べる保存先
   const s = $('#sel-move');
@@ -573,22 +590,41 @@ function openViewer(photo, url) {
 }
 // 確認画面で90度ずつ回転（右回り）。上下逆さ・横向きに切り出されたとき用
 let rotating = false;
-async function rotateViewerPhoto() {
+async function rotateViewerPhoto(deg = 90) {
   if (!viewerPhoto || rotating) return; // 連打しても1回ずつ順番に回す
   rotating = true;
-  try { await rotateOnce(); } finally { rotating = false; }
+  try { await rotateOnce(deg); } finally { rotating = false; }
 }
-async function rotateOnce() {
-  const rot = async (blob) => {
-    const bmp = await createImageBitmap(blob);
-    const cv = el('canvas', { width: bmp.height, height: bmp.width });
-    const ctx = cv.getContext('2d');
-    ctx.translate(cv.width, 0); ctx.rotate(Math.PI / 2); ctx.drawImage(bmp, 0, 0);
-    return new Promise((r) => cv.toBlob(r, 'image/jpeg', Number(settings.quality)));
-  };
-  viewerPhoto.blob = await rot(viewerPhoto.blob);
-  if (viewerPhoto.original) viewerPhoto.original = await rot(viewerPhoto.original);
-  await putPhoto(viewerPhoto);
+async function rotateBlob(blob, deg) {
+  const bmp = await createImageBitmap(blob);
+  const src = el('canvas', { width: bmp.width, height: bmp.height }); src.getContext('2d').drawImage(bmp, 0, 0); bmp.close?.();
+  const cv = ReceiptCrop.rotateCanvas(src, deg);
+  const out = await new Promise((r) => cv.toBlob(r, 'image/jpeg', Number(settings.quality)));
+  src.width = 0; cv.width = 0;
+  return out;
+}
+async function rotatePhoto(p, deg) {
+  p.blob = await rotateBlob(p.blob, deg);
+  if (p.original) p.original = await rotateBlob(p.original, deg);
+  p.userRot = ((p.userRot || 0) + deg) % 360;
+  await putPhoto(p);
+}
+// まとめ撮りの組の写真（いまの写真を含む）
+async function groupPhotos(p) {
+  if (!p.groupId) return [p];
+  const all = await listPhotos(p.clientId, p.ym);
+  return [p, ...all.filter((x) => x.groupId === p.groupId && x.id !== p.id)];
+}
+async function rotateOnce(deg) {
+  const together = viewerPhoto.groupId && $('#chk-viewer-group').checked;
+  const targets = together ? await groupPhotos(viewerPhoto) : [viewerPhoto];
+  for (const p of targets) await rotatePhoto(p, deg);
+  // 自動で縦向きに直した写真を、上下逆さに直した → 次からは逆向きに回す
+  if (viewerPhoto.autoRot && viewerPhoto.userRot === 180) {
+    settings.sideRotate = settings.sideRotate === 90 ? 270 : 90; saveSettings();
+    targets.forEach((p) => { p.autoRot = 0; }); await Promise.all(targets.map(putPhoto));
+    toast('次からは、横向きのレシートを逆の向きに回して直します', 3500);
+  }
   await renderReview(); // 一覧を作り直してから、拡大表示用の画像を付け直す
   if (viewerUrl) URL.revokeObjectURL(viewerUrl);
   viewerUrl = URL.createObjectURL(viewerPhoto.blob);
@@ -679,11 +715,13 @@ async function setRelay(u) {
   const info = await relayInfo(u);
   const office = info.office || '（まだ事務所名が決まっていない提出先）';
   const switching = Boolean(settings.relayUrl && settings.account);
-  const msg = [`提出先を「${office}」にします。`, '撮影した画像は、この事務所の提出先を通して事業者フォルダに保存されます。'];
+  const msg = [`提出先を「${office}」にします。`];
+  if (info.owner) msg.push(`設置したアカウント：${info.owner}`);
+  msg.push('', '撮影した画像は、この提出先を通して事業者フォルダに保存されます。', '※ 事務所から直接届いた招待リンクか確かめてください。心当たりのない提出先にはつながないでください。');
   if (switching) msg.push(`\n※ いまの事務所（${settings.officeName || '不明'}）の一覧と、まだ保存していない画像はこの端末から消えます。`);
   if (!confirm(msg.join('\n') + '\n\nよろしいですか？')) return false;
   if (switching) { revokeAll(); await clearDeviceData(); }
-  settings.relayUrl = u; settings.officeName = info.office || '';
+  settings.relayUrl = u; settings.officeName = info.office || ''; settings.relayOwner = info.owner || '';
   persist();
   return true;
 }
@@ -744,7 +782,7 @@ function updateGoogleStatus() {
   $('#btn-invite').classList.toggle('hidden', !(on && settings.account.staff));
   $('#btn-office-setup').classList.toggle('hidden', !(on && settings.account.owner));
   $('#btn-switch-office').classList.toggle('hidden', !relayOn());
-  $('#office-status').textContent = relayOn() ? `提出先：${settings.officeName || '事務所'}（${relayUrl().replace(/^https?:\/\//, '').slice(0, 40)}…）` : '';
+  $('#office-status').textContent = relayOn() ? `提出先：${settings.officeName || '事務所'}${settings.relayOwner ? `（設置：${settings.relayOwner}）` : ''}` : '';
   if (!relayOn()) e.textContent = '事務所の提出先が設定されていないため、事業者はこの端末だけに保存されます。';
   else if (!on) e.textContent = 'ログインしていません。事業者はこの端末だけに保存されています。ログインすると、事務所の提出先に登録された事業者を、共有している人全員で使えます。';
   else e.textContent = `${settings.account.email} でログイン中${settings.account.staff ? '（事務所スタッフ）' : ''}。${relayText()}`;
@@ -1147,6 +1185,8 @@ function renderSettings() {
   $('#chk-crop').checked = settings.autoCrop;
   $('#chk-original').checked = settings.keepOriginal;
   $('#chk-multi').checked = settings.multiCrop !== false;
+  $('#chk-rotate').checked = settings.autoRotate !== false;
+  $('#chk-rotate').disabled = !settings.autoCrop;
   $('#chk-multi').disabled = !settings.autoCrop;
   $('#chk-original').disabled = !settings.autoCrop;
   $('#crop-status').textContent = lastCrop
@@ -1389,7 +1429,9 @@ function bind() {
   $('#chk-crop').addEventListener('change', (e) => { settings.autoCrop = e.target.checked; saveSettings(); renderSettings(); });
   $('#chk-multi').addEventListener('change', (e) => { settings.multiCrop = e.target.checked; saveSettings(); });
   $('#chk-original').addEventListener('change', (e) => { settings.keepOriginal = e.target.checked; saveSettings(); });
-  $('#btn-viewer-rotate').addEventListener('click', rotateViewerPhoto);
+  $('#btn-viewer-rotate').addEventListener('click', () => rotateViewerPhoto(90));
+  $('#btn-viewer-rotate-l').addEventListener('click', () => rotateViewerPhoto(270));
+  $('#chk-rotate').addEventListener('change', (e) => { settings.autoRotate = e.target.checked; saveSettings(); });
   $('#btn-export').addEventListener('click', exportSettings);
   $('#btn-import').addEventListener('click', () => $('#inp-import').click());
   $('#inp-import').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importSettings(f); });
@@ -1417,6 +1459,8 @@ function bind() {
 // ================================================================ 起動
 bind();
 // 招待リンクで開かれたら提出先を設定し、まだ使い方を選んでいなければログインの画面から始める
+// 以前の版で設定した提出先は、設置したアカウントをまだ覚えていないので確かめておく
+if (relayOn() && !settings.relayOwner) relayInfo(relayUrl()).then((i) => { if (i.owner) { settings.relayOwner = i.owner; persist(); } }).catch(() => {});
 applyInviteFromUrl().finally(() => {
   show(CFG.googleClientId && !['local', 'relay'].includes(settings.mode) ? 'login' : 'home');
 });

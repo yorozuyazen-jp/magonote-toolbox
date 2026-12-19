@@ -23,11 +23,19 @@ const CONFIG = {
 const TOOL_FOLDER = 'レシートスキャナー';
 const SETTINGS_FILE = '設定.json';
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+// 登録できる事業者フォルダの名前（「孫の手ツールボックス（A社）」の形）。提出先のアカウントのほかのフォルダには書き込ませない
+const WORKSPACE_NAME = /^孫の手ツールボックス\s*[（(].+[）)]\s*$/;
+// 誰でも取れるメールのドメイン。スタッフを「@ドメイン」で指定するときに使えない（世界中の利用者がスタッフになってしまう）
+const FREE_MAIL = ['gmail.com', 'googlemail.com', 'yahoo.co.jp', 'yahoo.com', 'ymail.com', 'outlook.com', 'outlook.jp', 'hotmail.com', 'hotmail.co.jp',
+  'live.com', 'live.jp', 'msn.com', 'icloud.com', 'me.com', 'mac.com', 'aol.com', 'proton.me', 'protonmail.com', 'docomo.ne.jp', 'ezweb.ne.jp',
+  'au.com', 'softbank.ne.jp', 'i.softbank.jp', 'ymobile.ne.jp', 'nifty.com', 'biglobe.ne.jp', 'ocn.ne.jp', 'so-net.ne.jp', 'zoho.com', 'gmx.com', 'mail.com'];
+const isFreeDomain_ = (s) => s.charAt(0) === '@' && FREE_MAIL.indexOf(s.slice(1)) >= 0;
 
 function doGet() {
   checkOwner_();
   const o = office_();
-  return out_({ ok: true, app: 'magonote-relay', tool: 'receipt-scanner', version: 2, office: o.name, configured: Boolean(o.name) });
+  // 設置したアカウントも返す（アプリの確認画面に出し、偽の提出先と見分けられるようにする）
+  return out_({ ok: true, app: 'magonote-relay', tool: 'receipt-scanner', version: 3, office: o.name, configured: Boolean(o.name), owner: ownerEmail_() });
 }
 
 function doPost(e) {
@@ -81,15 +89,19 @@ function lock_(fn) {
 function verifyUser_(token) {
   if (!CONFIG.CLIENT_ID) fail_('提出先の CLIENT_ID が設定されていません', 'setup');
   if (!token || typeof token !== 'string') fail_('ログインが必要です', 'auth');
-  const key = 'tok:' + hash_(token);
+  const h = hash_(token);
+  const key = 'tok:' + h;
   const hit = cache_().get(key);
   let email = hit;
   if (!email) {
+    // 不正なログイン情報を何度も送られても、Googleへの照会（1日の上限あり）を使い切らないようにする
+    if (cache_().get('bad:' + h)) fail_('ログインの有効期限が切れました。もう一度ログインしてください', 'auth');
+    const bad = (msg) => { cache_().put('bad:' + h, '1', 600); fail_(msg, 'auth'); };
     const res = UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?access_token=' + encodeURIComponent(token), { muteHttpExceptions: true });
-    if (res.getResponseCode() !== 200) fail_('ログインの有効期限が切れました。もう一度ログインしてください', 'auth');
+    if (res.getResponseCode() !== 200) bad('ログインの有効期限が切れました。もう一度ログインしてください');
     const info = JSON.parse(res.getContentText());
-    if (info.aud !== CONFIG.CLIENT_ID && info.azp !== CONFIG.CLIENT_ID) fail_('このアプリ用のログインではありません', 'auth');
-    if (!info.email || String(info.email_verified) !== 'true') fail_('メールアドレスを確認できませんでした', 'auth');
+    if (info.aud !== CONFIG.CLIENT_ID && info.azp !== CONFIG.CLIENT_ID) bad('このアプリ用のログインではありません');
+    if (!info.email || String(info.email_verified) !== 'true') bad('メールアドレスを確認できませんでした');
     email = String(info.email).toLowerCase();
     cache_().put(key, email, Math.max(30, Math.min(600, Number(info.expires_in) || 300)));
   }
@@ -102,7 +114,7 @@ function isStaff_(email) {
   if (email && email === ownerEmail_()) return true;
   return (CONFIG.STAFF || []).concat(office_().staff).some(function (s) {
     s = String(s).trim().toLowerCase();
-    if (!s) return false;
+    if (!s || isFreeDomain_(s)) return false;
     return s.charAt(0) === '@' ? email.slice(-s.length) === s : email === s;
   });
 }
@@ -120,6 +132,7 @@ function cleanStaff_(list) {
     s = String(s || '').trim().toLowerCase();
     if (!s) return;
     if (!/^([\w.+-]+)?@[\w-]+(\.[\w-]+)+$/.test(s)) fail_('スタッフのメールアドレスの形が正しくありません: ' + s, 'bad-request');
+    if (isFreeDomain_(s)) fail_(s + ' のようにフリーメールのドメインごとは指定できません（世界中の利用者がスタッフになってしまいます）。1人ずつメールアドレスで入れてください', 'bad-request');
     if (out.indexOf(s) < 0) out.push(s);
   });
   return out.slice(0, 200);
@@ -220,6 +233,7 @@ function listWorkspaces_(user) {
 function register_(req, user) {
   const id = folderIdFrom_(req.folder);
   const root = getFolder_(id);
+  if (!WORKSPACE_NAME.test(root.getName())) fail_('登録できるのは「孫の手ツールボックス（事業者名）」という名前のフォルダだけです。フォルダの名前を確認してください（いまの名前：' + root.getName() + '）', 'bad-request');
   if (roleOn_(id, user) !== 'editor') fail_('このフォルダの編集者ではないため登録できません', 'forbidden');
   return lock_(function () {
     const tool = toolFolder_(root, true);

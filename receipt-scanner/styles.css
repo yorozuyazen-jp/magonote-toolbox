@@ -188,3 +188,8 @@ h2 { font-size: 15px; margin: 24px 0 8px; color: var(--main); }
 
 .field textarea { min-height: 6.5em; resize: vertical; font: inherit; }
 .grid em.multi { position: absolute; left: 4px; right: 4px; bottom: 4px; background: rgba(31,94,74,.88); color: #fff; font-size: 11px; font-style: normal; padding: 2px 4px; border-radius: 4px; text-align: center; }
+.viewer-bar { flex-wrap: wrap; }
+.viewer-bar .btn { flex: 1 1 30%; }
+.viewer-bar #btn-viewer-rotate-l, .viewer-bar #btn-viewer-rotate { flex: 1 1 45%; }
+.viewer-group { color: #fff; font-size: 14px; padding: 8px 12px 0; display: flex; gap: 8px; align-items: center; }
+.viewer-group input { width: 20px; height: 20px; }

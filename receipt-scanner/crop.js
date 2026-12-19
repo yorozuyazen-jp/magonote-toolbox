@@ -257,12 +257,31 @@
   // 並べて撮った複数枚のレシートを、読む順（上の段から、各段は左から）に並べて返す。
   // 一番大きいレシートに比べて小さすぎるもの（小物・ゴミ）は除く
   const MULTI_MIN_RATIO = 0.12;
-  function findAll(canvas, work = WORK) { return orderFound(detect(canvas, work)); }
-  function orderFound(found) {
+  // 小さすぎるもの（小物・ゴミ）を除く
+  function pickAll(found) {
     if (found.length <= 1) return found;
-    const big = found[0].area;
-    const list = found.filter((f) => f.area >= big * MULTI_MIN_RATIO).map((f) => {
-      const xs = f.quad.map((p) => p[0]); const ys = f.quad.map((p) => p[1]);
+    const big = Math.max(...found.map((f) => f.area));
+    return found.filter((f) => f.area >= big * MULTI_MIN_RATIO);
+  }
+  // 切り出すと横長になる（レシートが横向きに写っている）か
+  function isSideways(quad) {
+    const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    const [tl, tr, br, bl] = quad;
+    return Math.max(d(tl, tr), d(bl, br)) > 1.1 * Math.max(d(tl, bl), d(tr, br));
+  }
+  // 写真を rot 度（右回り）回したときの座標
+  function rotPoint(p, rot, W, H) {
+    if (rot === 90) return [H - p[1], p[0]];
+    if (rot === 270) return [p[1], W - p[0]];
+    return p;
+  }
+  function findAll(canvas, work = WORK) { return orderFound(pickAll(detect(canvas, work))); }
+  // 読む順（上の段から、各段は左から）に並べる。rot を指定すると、回したあとの向きで並べる
+  function orderFound(found, rot = 0, W = 0, H = 0) {
+    if (found.length <= 1) return found;
+    const list = found.map((f) => {
+      const q = f.quad.map((p) => rotPoint(p, rot, W, H));
+      const xs = q.map((p) => p[0]); const ys = q.map((p) => p[1]);
       return Object.assign({}, f, { cx: (Math.min(...xs) + Math.max(...xs)) / 2, cy: (Math.min(...ys) + Math.max(...ys)) / 2, top: Math.min(...ys), bottom: Math.max(...ys) });
     });
     // 縦の範囲が重なるものを同じ段とみなす
@@ -275,5 +294,18 @@
     rows.sort((a, b) => a.top - b.top);
     return rows.flatMap((r) => r.items.sort((a, b) => a.cx - b.cx));
   }
-  window.ReceiptCrop = { detect, findAll, orderFound, warpQuad, downscale, cropLargest, cropAll };
+  // キャンバスを右回りに 90 / 180 / 270 度回す
+  function rotateCanvas(cv, rot) {
+    rot = ((rot % 360) + 360) % 360;
+    if (!rot) return cv;
+    const c = document.createElement('canvas');
+    c.width = rot === 180 ? cv.width : cv.height; c.height = rot === 180 ? cv.height : cv.width;
+    const x = c.getContext('2d');
+    if (rot === 90) { x.translate(c.width, 0); x.rotate(Math.PI / 2); }
+    else if (rot === 180) { x.translate(c.width, c.height); x.rotate(Math.PI); }
+    else { x.translate(0, c.height); x.rotate(-Math.PI / 2); }
+    x.drawImage(cv, 0, 0);
+    return c;
+  }
+  window.ReceiptCrop = { detect, pickAll, isSideways, findAll, orderFound, rotateCanvas, warpQuad, downscale, cropLargest, cropAll };
 })();
