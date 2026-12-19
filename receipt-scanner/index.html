@@ -201,11 +201,29 @@
     <h2>Googleアカウント</h2>
     <p id="office-status" class="small"></p>
     <p id="google-status" class="muted small"></p>
+    <button id="btn-office-setup" class="btn hidden">事務所の設定（事務所名・スタッフ）</button>
     <button id="btn-invite" class="btn hidden">招待リンクをコピー（スタッフ・事業者に送る）</button>
     <button id="btn-sync-now" class="btn">事業者の一覧を更新</button>
     <button id="btn-login-settings" class="btn">Googleアカウントでログイン</button>
     <button id="btn-logout" class="btn danger">ログアウト（この端末の一覧を消す）</button>
     <button id="btn-switch-office" class="btn hidden">提出先を切り替える</button>
+  </main>
+</section>
+
+<!-- 事務所の初期設定（提出先を設置した人だけ） -->
+<section id="screen-office" class="screen hidden">
+  <header class="bar"><button id="btn-office-back" class="icon-btn" aria-label="戻る">←</button><h1>事務所の設定</h1><span></span></header>
+  <main class="pad">
+    <p id="office-lead" class="small"></p>
+    <label class="field">事務所名（アプリの画面に「提出先：◯◯」と出ます）
+      <input id="inp-office-name" maxlength="40" autocomplete="off" placeholder="例：万屋繕、会計事務所X、株式会社〇〇">
+    </label>
+    <label class="field">スタッフのメールアドレス（1行に1人）
+      <textarea id="inp-office-staff" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="taro@example.jp&#10;@example.jp（このドメインの全員）"></textarea>
+      <span class="muted small">スタッフは、登録したすべての事業者を使え、事業者の追加・登録の解除・招待リンクの作成ができます。事業者の経理担当など、自分のフォルダだけを使う人は入れなくてかまいません（フォルダの共有相手なら使えます）。</span>
+    </label>
+    <p id="office-me" class="muted small"></p>
+    <button id="btn-save-office" class="btn primary big">保存して始める</button>
   </main>
 </section>
 

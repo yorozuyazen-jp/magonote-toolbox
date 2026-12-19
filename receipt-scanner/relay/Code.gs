@@ -1,19 +1,21 @@
 /**
- * 孫の手ツールボックス 提出先（レシートスキャナー用）  v1
+ * 孫の手ツールボックス 提出先（レシートスキャナー用）  v2
  *
- * 事務所のGoogleアカウントで「ウェブアプリ」として公開して使います。
+ * 導入する事務所（会社）のGoogleアカウントで「ウェブアプリ」として公開して使います。
  * アプリ（スマホ）はGoogleドライブに直接さわらず、この提出先に画像を渡します。
  * 提出先は、ログインした人が誰かをGoogleに確かめ、使ってよい人なら事務所の権限で保存します。
  *
- * ▼ 設置するときに書き換える所は、すぐ下の CONFIG だけです。
+ * ▼ 導入する事務所は、このファイルを書き換える必要はありません。
+ *   コピーして公開したら、アプリで提出先のURLを貼ってログインし、
+ *   初期設定の画面で事務所名とスタッフを入れます（設置した人は自動でスタッフになります）。
+ *
+ * ▼ ひな形を作る人（アプリの提供者）だけが、CLIENT_ID を入れておきます。
  */
 const CONFIG = {
-  // アプリの画面やログイン画面に出す事務所名（例：'万屋繕'、'会計事務所X'）
-  OFFICE_NAME: '',
   // アプリのOAuthクライアントID（…apps.googleusercontent.com）。アプリの config.js の googleClientId と同じ値
   CLIENT_ID: '',
-  // 事務所のスタッフ。ここに入っている人は、登録したすべての事業者フォルダを使えます。
-  // メールアドレス（'taro@example.jp'）か、ドメインごと（'@example.jp'）で書きます。
+  // （任意）初期設定画面を使わずに決めたいときだけ入れる。ふだんは空のまま
+  OFFICE_NAME: '',
   STAFF: [],
 };
 
@@ -23,11 +25,14 @@ const SETTINGS_FILE = '設定.json';
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 
 function doGet() {
-  return out_({ ok: true, app: 'magonote-relay', tool: 'receipt-scanner', version: 1, office: CONFIG.OFFICE_NAME || '' });
+  checkOwner_();
+  const o = office_();
+  return out_({ ok: true, app: 'magonote-relay', tool: 'receipt-scanner', version: 2, office: o.name, configured: Boolean(o.name) });
 }
 
 function doPost(e) {
   try {
+    checkOwner_();
     const req = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     const user = verifyUser_(req.token);
     const handler = ACTIONS[req.action];
@@ -39,7 +44,12 @@ function doPost(e) {
 }
 
 const ACTIONS = {
-  whoami: (req, user) => ({ email: user.email, staff: user.staff, office: CONFIG.OFFICE_NAME || '' }),
+  whoami: (req, user) => {
+    const o = office_();
+    const isOwner = user.email === ownerEmail_();
+    return { email: user.email, staff: user.staff, owner: isOwner, office: o.name, configured: Boolean(o.name), officeStaff: isOwner ? o.staff : undefined };
+  },
+  setupOffice: (req, user) => ({ office: setupOffice_(req, user) }),
   list: (req, user) => ({ workspaces: listWorkspaces_(user) }),
   register: (req, user) => ({ workspace: register_(req, user) }),
   unregister: (req, user) => unregister_(req, user),
@@ -90,11 +100,47 @@ function ownerEmail_() {
 }
 function isStaff_(email) {
   if (email && email === ownerEmail_()) return true;
-  return (CONFIG.STAFF || []).some(function (s) {
+  return (CONFIG.STAFF || []).concat(office_().staff).some(function (s) {
     s = String(s).trim().toLowerCase();
     if (!s) return false;
     return s.charAt(0) === '@' ? email.slice(-s.length) === s : email === s;
   });
+}
+
+// ================================================================ 事務所の設定（事務所名・スタッフ）
+// アプリの初期設定画面から、設置した人（このスクリプトを公開したアカウント）だけが変えられる
+function office_() {
+  let o = {};
+  try { o = JSON.parse(PropertiesService.getScriptProperties().getProperty('office') || '{}'); } catch (e) { o = {}; }
+  return { name: String(o.name || CONFIG.OFFICE_NAME || ''), staff: Array.isArray(o.staff) ? o.staff : [] };
+}
+function cleanStaff_(list) {
+  const out = [];
+  (Array.isArray(list) ? list : String(list || '').split(/[\s,、，;]+/)).forEach(function (s) {
+    s = String(s || '').trim().toLowerCase();
+    if (!s) return;
+    if (!/^([\w.+-]+)?@[\w-]+(\.[\w-]+)+$/.test(s)) fail_('スタッフのメールアドレスの形が正しくありません: ' + s, 'bad-request');
+    if (out.indexOf(s) < 0) out.push(s);
+  });
+  return out.slice(0, 200);
+}
+function setupOffice_(req, user) {
+  if (user.email !== ownerEmail_()) fail_('事務所の設定は、提出先を設置した人（' + ownerEmail_() + '）だけが変えられます', 'forbidden');
+  const name = cleanName_(req.name, 40);
+  if (!name) fail_('事務所名を入れてください', 'bad-request');
+  const o = { name: name, staff: cleanStaff_(req.staff) };
+  PropertiesService.getScriptProperties().setProperty('office', JSON.stringify(o));
+  return o;
+}
+// コピーしたスクリプトに、コピー元の事務所の設定や登録簿が残っていても使わない（持ち主が変わったら消す）
+function checkOwner_() {
+  const me = ownerEmail_();
+  if (!me) return;
+  const p = PropertiesService.getScriptProperties();
+  const was = p.getProperty('owner');
+  if (was === me) return;
+  if (was) p.deleteAllProperties();
+  p.setProperty('owner', me);
 }
 
 // ================================================================ 利用できるか（事業者フォルダの共有メンバーか）

@@ -144,14 +144,14 @@ async function setHandle(clientId, h) { const db = await dbReady; const t = db.t
 async function deleteHandle(clientId) { const db = await dbReady; const t = db.transaction(HANDLES, 'readwrite'); t.objectStore(HANDLES).delete(clientId); return txDone(t); }
 
 // ================================================================ 画面切り替え
-const screens = ['login', 'home', 'dest', 'camera', 'review', 'progress', 'settings', 'client'];
+const screens = ['login', 'office', 'home', 'dest', 'camera', 'review', 'progress', 'settings', 'client'];
 let currentScreen = 'home';
 function show(name) {
   if (currentScreen === 'camera' && name !== 'camera') stopCamera();
   screens.forEach((s) => $(`#screen-${s}`).classList.toggle('hidden', s !== name));
   currentScreen = name;
   window.scrollTo(0, 0);
-  ({ login: renderLogin, home: renderHome, dest: renderDest, review: renderReview, settings: renderSettings, camera: startCamera })[name]?.();
+  ({ login: renderLogin, office: renderOffice, home: renderHome, dest: renderDest, review: renderReview, settings: renderSettings, camera: startCamera })[name]?.();
 }
 
 // いま選んでいる事業者・分類・年月
@@ -651,7 +651,7 @@ async function setRelay(u) {
   if (!validRelayUrl(u)) throw new Error('提出先のURLは「https://script.google.com/macros/s/…/exec」の形です。事務所から届いた招待リンクかURLを確認してください');
   if (u === relayUrl()) return true;
   const info = await relayInfo(u);
-  const office = info.office || '（事務所名なし）';
+  const office = info.office || '（まだ事務所名が決まっていない提出先）';
   const switching = Boolean(settings.relayUrl && settings.account);
   const msg = [`提出先を「${office}」にします。`, '撮影した画像は、この事務所の提出先を通して事業者フォルダに保存されます。'];
   if (switching) msg.push(`\n※ いまの事務所（${settings.officeName || '不明'}）の一覧と、まだ保存していない画像はこの端末から消えます。`);
@@ -716,6 +716,7 @@ function updateGoogleStatus() {
   $('#btn-logout').classList.toggle('hidden', !on);
   $('#btn-login-settings').classList.toggle('hidden', Boolean(on) || !relayOn());
   $('#btn-invite').classList.toggle('hidden', !(on && settings.account.staff));
+  $('#btn-office-setup').classList.toggle('hidden', !(on && settings.account.owner));
   $('#btn-switch-office').classList.toggle('hidden', !relayOn());
   $('#office-status').textContent = relayOn() ? `提出先：${settings.officeName || '事務所'}（${relayUrl().replace(/^https?:\/\//, '').slice(0, 40)}…）` : '';
   if (!relayOn()) e.textContent = '事務所の提出先が設定されていないため、事業者はこの端末だけに保存されます。';
@@ -740,7 +741,7 @@ function renderAccountBar() {
 // ログイン画面：どの事務所の提出先につながるかを表示（未設定ならURLを入れてもらう）
 function renderLogin() {
   const has = relayOn();
-  $('#office-name').textContent = has ? `提出先：${settings.officeName || CFG.officeName || '事務所'}` : 'まず、事務所の提出先を設定してください';
+  $('#office-name').textContent = has ? `提出先：${settings.officeName || CFG.officeName || '（初期設定前）'}` : 'まず、事務所の提出先を設定してください';
   $('#relay-input').classList.toggle('hidden', has && !relayEditing);
   $('#btn-change-relay').classList.toggle('hidden', !has || relayEditing);
   $('#btn-login').disabled = !has;
@@ -786,15 +787,54 @@ function loginFlow() {
     } else if (settings.mode !== 'relay' && settings.clients.length) {
       if (!confirm('ログインすると、事業者の一覧は事務所の提出先に登録されたものに切り替わります。\nこの端末だけで登録していた事業者は使えなくなります（先に「設定を書き出す」で残せます）。続けますか？')) { gTokens.delete(RELAY); msg.textContent = ''; return; }
     }
-    settings.account = { email: me.email, staff: Boolean(me.staff) };
+    if (!me.configured && !me.owner) throw new Error('この提出先は、まだ初期設定が済んでいません。提出先を設置した人がログインして、事務所名を設定するまでお待ちください');
+    settings.account = { email: me.email, staff: Boolean(me.staff), owner: Boolean(me.owner) };
     settings.mode = 'relay';
     if (me.office) settings.officeName = me.office;
+    officeStaff = me.officeStaff || [];
     await refreshWorkspaces(token);
     msg.textContent = '';
+    if (!me.configured) { officeFirst = true; show('office'); toast('最初に、事務所の設定をしてください', 4000); return; }
     show('home');
     toast(`${me.email} でログインしました`);
   }).catch((e) => { msg.textContent = e.message; toast(e.message, 5000); });
 }
+// ================================================================ 事務所の設定（提出先を設置した人だけ）
+let officeStaff = [];
+let officeFirst = false; // 初期設定（まだ事務所名が決まっていない）か
+function renderOffice() {
+  $('#office-lead').textContent = officeFirst
+    ? 'この提出先は、まだ事務所名が決まっていません。事務所名と、スタッフのメールアドレスを入れて保存してください。'
+    : '事務所名とスタッフを変更できます。';
+  $('#inp-office-name').value = officeFirst ? '' : (settings.officeName || '');
+  $('#inp-office-staff').value = officeStaff.join('\n');
+  $('#office-me').textContent = `あなた（${settings.account?.email || ''}）は提出先を設置した人なので、ここに入れなくても自動でスタッフになります。`;
+  $('#btn-save-office').textContent = officeFirst ? '保存して始める' : '保存';
+  $('#btn-office-back').classList.toggle('hidden', officeFirst);
+}
+// 設定画面から開く：いまの設定を提出先から読み直してから表示する
+function openOfficeSetup() {
+  const tp = relayToken();
+  tp.then((token) => relayCall('whoami', {}, token)).then((me) => {
+    if (!me.owner) throw new Error('事務所の設定は、提出先を設置した人だけが変えられます');
+    officeStaff = me.officeStaff || []; settings.officeName = me.office || settings.officeName;
+    officeFirst = !me.configured; show('office');
+  }).catch((e) => toast(e.message, 5000));
+}
+function saveOffice() {
+  const name = $('#inp-office-name').value.trim();
+  if (!name) { toast('事務所名を入れてください'); return; }
+  const staff = $('#inp-office-staff').value.split(/[\s,、，;]+/).map((x) => x.trim()).filter(Boolean);
+  const btn = $('#btn-save-office'); btn.disabled = true;
+  const tp = relayToken();
+  tp.then((token) => relayCall('setupOffice', { name, staff }, token)).then((j) => {
+    settings.officeName = j.office.name; officeStaff = j.office.staff; persist();
+    const first = officeFirst; officeFirst = false;
+    show(first ? 'home' : 'settings');
+    toast(first ? `提出先：${j.office.name} の準備ができました。事業者を追加してください` : '事務所の設定を保存しました', 4000);
+  }).catch((e) => toast(e.message, 6000)).finally(() => { btn.disabled = false; });
+}
+
 async function clearDeviceData() {
   const db = await dbReady;
   const t = db.transaction([STORE, HANDLES], 'readwrite'); t.objectStore(STORE).clear(); t.objectStore(HANDLES).clear();
@@ -1310,6 +1350,9 @@ function bind() {
   $('#btn-set-relay').addEventListener('click', setRelayFromInput);
   $('#btn-change-relay').addEventListener('click', () => { relayEditing = true; renderLogin(); });
   $('#btn-invite').addEventListener('click', copyInvite);
+  $('#btn-office-setup').addEventListener('click', openOfficeSetup);
+  $('#btn-save-office').addEventListener('click', saveOffice);
+  $('#btn-office-back').addEventListener('click', () => show('settings'));
   $('#btn-switch-office').addEventListener('click', switchOffice);
   $('#btn-login-settings').addEventListener('click', loginFlow);
   $('#btn-local').addEventListener('click', () => { settings.mode = 'local'; persist(); show('home'); });

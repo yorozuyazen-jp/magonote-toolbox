@@ -27,7 +27,7 @@ h2 { font-size: 15px; margin: 24px 0 8px; color: var(--main); }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin: 12px 0; }
 .field { display: block; margin: 0 0 14px; font-size: 14px; color: var(--muted); border: none; padding: 0; }
 .field legend { padding: 0; margin-bottom: 6px; }
-.field select, .field input:not([type=radio]) {
+.field select, .field textarea, .field input:not([type=radio]) {
   display: block; width: 100%; margin-top: 6px; padding: 12px; font-size: 16px;
   border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--text);
 }
@@ -185,3 +185,5 @@ h2 { font-size: 15px; margin: 24px 0 8px; color: var(--main); }
 .office-box { text-align: left; }
 .office-name { font-weight: 700; color: var(--main); margin: 0 0 6px; }
 .btn:disabled.primary { background: #9bb9b0; border-color: #9bb9b0; }
+
+.field textarea { min-height: 6.5em; resize: vertical; font: inherit; }
