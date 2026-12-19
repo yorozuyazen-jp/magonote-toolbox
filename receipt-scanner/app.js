@@ -37,7 +37,7 @@ function toast(msg, ms = 3000) {
 // 孫の手ツールボックスの各ツールは同じサイト（github.io）の保存領域を共有するので、名前の頭にツール名を付けて分ける
 const SETTINGS_KEY = 'magonote.receipt-scanner.settings.v1';
 const COLORS = ['#2f7d6a', '#2b5fa8', '#b3382c', '#c06a00', '#6b4fa0', '#1f8a9c', '#a8326e', '#5b6b2a', '#4a4a4a', '#8a5a2b'];
-const DEFAULTS = { clients: [], maxEdge: 2400, quality: 0.85, autoShutter: false, autoCrop: true, keepOriginal: false };
+const DEFAULTS = { clients: [], maxEdge: 2400, quality: 0.85, autoShutter: false, autoCrop: true, multiCrop: true, keepOriginal: false };
 function normalizeClient(c, i) {
   return {
     id: c.id || uid(), code: c.code || 'X', name: c.name || '', color: c.color || COLORS[i % COLORS.length],
@@ -339,27 +339,42 @@ async function capture() {
     await new Promise((r) => setTimeout(r, 30)); // 光る演出を先に出す
     const q = Number(settings.quality);
     const toJpeg = (cv) => new Promise((r) => cv.toBlob(r, 'image/jpeg', q));
-    let out = { canvas: null, ok: false };
+    let quads = [];
     let cropTried = false; let cropError = '';
     const t0 = performance.now();
     if (settings.autoCrop) {
       cropTried = true;
-      try { out = ReceiptCrop.cropLargest(canvas, settings.maxEdge); } catch (e) { cropError = e?.message || String(e); console.warn(e); }
+      try {
+        // 複数枚モードなら見つかったレシートをすべて（読む順に）、そうでなければ一番大きい1枚
+        quads = settings.multiCrop ? ReceiptCrop.findAll(canvas).map((f) => f.quad) : ReceiptCrop.detect(canvas).slice(0, 1).map((f) => f.quad);
+      } catch (e) { cropError = e?.message || String(e); console.warn(e); }
     }
-    if (!out.canvas) out.canvas = ReceiptCrop.downscale(canvas, settings.maxEdge);
-    lastCrop = { at: new Date().toLocaleTimeString(), result: !cropTried ? 'オフ' : out.ok ? '成功' : cropError ? `エラー：${cropError}` : '見つからず',
-      ms: Math.round(performance.now() - t0), cam: `${video.videoWidth}×${video.videoHeight}`, out: `${out.canvas.width}×${out.canvas.height}`, sep: window.__cropDebug?.sep };
-    const blob = await toJpeg(out.canvas);
-    if (!blob) throw new Error('画像を作れませんでした');
-    const original = settings.keepOriginal && out.ok ? await toJpeg(ReceiptCrop.downscale(canvas, settings.maxEdge)) : null;
-    await putPhoto({ id: uid(), clientId: c.id, nodeId: sel.nodeId, ym, takenAt: Date.now(), blob, original, cropped: out.ok, w: out.canvas.width, h: out.canvas.height });
-    if (cropError) toast(`切り出し中にエラーが起きたので、写真全体を保存しました（${cropError}）`, 5000);
-    else if (cropTried && !out.ok) toast('レシートを見つけられなかったので、写真全体を保存しました', 2500);
-    if (out.canvas !== canvas) { out.canvas.width = 0; out.canvas.height = 0; } // メモリを早めに解放
-    shotCount += 1;
+    const takenAt = Date.now();
+    const groupId = quads.length > 1 ? uid() : null; // 1枚の写真から切り出したものの組
+    const pieces = quads.length ? quads : [null];
+    // 元画像は組の最初の1枚にだけ付ける（同じ写真を何度も保存しない）
+    const original = settings.keepOriginal && quads.length ? await toJpeg(ReceiptCrop.downscale(canvas, settings.maxEdge)) : null;
+    let lastBlob = null; let outSize = '';
+    for (let i = 0; i < pieces.length; i++) {
+      let cv;
+      try { cv = pieces[i] ? ReceiptCrop.warpQuad(canvas, pieces[i], settings.maxEdge) : ReceiptCrop.downscale(canvas, settings.maxEdge); } catch (e) { cropError = e?.message || String(e); console.warn(e); continue; }
+      const blob = await toJpeg(cv);
+      if (!blob) throw new Error('画像を作れませんでした');
+      await putPhoto({ id: uid(), clientId: c.id, nodeId: sel.nodeId, ym, takenAt: takenAt + i, blob, original: i === 0 ? original : null, cropped: Boolean(pieces[i]),
+        groupId, part: groupId ? i + 1 : undefined, parts: groupId ? pieces.length : undefined, w: cv.width, h: cv.height });
+      outSize = outSize || `${cv.width}×${cv.height}`;
+      if (cv !== canvas) { cv.width = 0; cv.height = 0; } // メモリを早めに解放
+      lastBlob = blob; shotCount += 1;
+    }
+    lastCrop = { at: new Date().toLocaleTimeString(), result: !cropTried ? 'オフ' : quads.length > 1 ? `成功（${quads.length}枚）` : quads.length ? '成功' : cropError ? `エラー：${cropError}` : '見つからず',
+      ms: Math.round(performance.now() - t0), cam: `${video.videoWidth}×${video.videoHeight}`, out: outSize, sep: window.__cropDebug?.sep };
+    if (!lastBlob) throw new Error(cropError || '画像を作れませんでした');
+    if (cropError) toast(`切り出し中にエラーが起きました（${cropError}）`, 5000);
+    else if (quads.length > 1) toast(`${quads.length}枚のレシートを切り出しました`, 2500);
+    else if (cropTried && !quads.length) toast('レシートを見つけられなかったので、写真全体を保存しました', 2500);
     $('#cam-count').textContent = shotCount;
     if (thumbUrl) URL.revokeObjectURL(thumbUrl);
-    thumbUrl = URL.createObjectURL(blob);
+    thumbUrl = URL.createObjectURL(lastBlob);
     $('#cam-thumb-img').src = thumbUrl;
   } catch (e) {
     toast(`保存に失敗しました：${e.message}`);
@@ -426,8 +441,12 @@ function liveTick() {
   if (currentScreen !== 'camera' || !stream || !liveOn()) { drawOverlay(null); return; }
   if (!splashShowing() && grabPreview()) {
     const now = performance.now();
-    let q = null;
-    try { q = ReceiptCrop.detect(previewCanvas, AUTO.previewSize)[0]?.quad || null; } catch (e) { console.warn(e); }
+    let q = null; let all = [];
+    try {
+      const found = ReceiptCrop.detect(previewCanvas, AUTO.previewSize);
+      q = found[0]?.quad || null; // 撮影のタイミングは一番大きいレシートで判断する
+      all = settings.autoCrop && settings.multiCrop ? ReceiptCrop.orderFound(found).map((f) => f.quad) : (q ? [q] : []);
+    } catch (e) { console.warn(e); }
     liveQuad = q;
     let stableFor = 0; let diff = null;
     if (!q) {
@@ -449,30 +468,37 @@ function liveTick() {
     const state = !cooled ? 'shot' : !q ? 'none' : !armed ? 'same' : stableFor < 150 ? 'moving' : 'steady';
     window.__autoDebug = { found: Boolean(q), armed, stableFor: Math.round(stableFor), diff: diff == null ? null : Math.round(diff), state };
     if (settings.autoShutter) {
-      $('#auto-text').textContent = LIVE_TEXT[state];
+      $('#auto-text').textContent = all.length > 1 && (state === 'moving' || state === 'steady') ? `${all.length}枚のレシートを認識しました。${state === 'steady' ? 'そのまま…' : '手を止めてください'}` : LIVE_TEXT[state];
       $('#auto-bar').style.width = `${Math.round(progress * 100)}%`;
     }
-    drawOverlay(q, state, progress);
+    drawOverlay(all, state, progress);
     if (settings.autoShutter && progress >= 1 && !busy) capture();
   }
   liveTimer = setTimeout(liveTick, AUTO.intervalMs);
 }
 // 認識したレシートの四隅を、映像の上に描く（video は object-fit: cover）
-function drawOverlay(q, state, progress) {
+function drawOverlay(qs, state, progress) {
   const ov = $('#overlay'); const v = $('#video');
   const cw = ov.clientWidth; const ch = ov.clientHeight; const dpr = window.devicePixelRatio || 1;
   if (ov.width !== Math.round(cw * dpr) || ov.height !== Math.round(ch * dpr)) { ov.width = Math.round(cw * dpr); ov.height = Math.round(ch * dpr); }
   const x = ov.getContext('2d');
   x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, cw, ch);
-  if (!q || !v.videoWidth) return;
+  if (!qs || !qs.length || !v.videoWidth) return;
   const s = Math.max(cw / v.videoWidth, ch / v.videoHeight);
   const dx = (cw - v.videoWidth * s) / 2; const dy = (ch - v.videoHeight * s) / 2;
-  const pts = q.map((p) => [(p[0] / liveK) * s + dx, (p[1] / liveK) * s + dy]);
   const color = { steady: '#f2c744', shot: '#4cd07d', same: 'rgba(255,255,255,.55)', moving: '#ffffff' }[state] || '#ffffff';
-  x.beginPath(); pts.forEach((p, i) => (i ? x.lineTo(p[0], p[1]) : x.moveTo(p[0], p[1]))); x.closePath();
-  x.fillStyle = state === 'steady' ? `rgba(242,199,68,${0.12 + 0.25 * (progress || 0)})` : state === 'shot' ? 'rgba(76,208,125,.25)' : 'rgba(255,255,255,.08)';
-  x.fill();
-  x.lineWidth = 4; x.lineJoin = 'round'; x.strokeStyle = color; x.setLineDash(state === 'same' ? [10, 8] : []); x.stroke();
+  qs.forEach((q, n) => {
+    const pts = q.map((p) => [(p[0] / liveK) * s + dx, (p[1] / liveK) * s + dy]);
+    x.beginPath(); pts.forEach((p, i) => (i ? x.lineTo(p[0], p[1]) : x.moveTo(p[0], p[1]))); x.closePath();
+    x.fillStyle = state === 'steady' ? `rgba(242,199,68,${0.12 + 0.25 * (progress || 0)})` : state === 'shot' ? 'rgba(76,208,125,.25)' : 'rgba(255,255,255,.08)';
+    x.fill();
+    x.lineWidth = 4; x.lineJoin = 'round'; x.strokeStyle = color; x.setLineDash(state === 'same' ? [10, 8] : []); x.stroke();
+    if (qs.length > 1) { // 保存される順番を表示
+      const cx = pts.reduce((a, p) => a + p[0], 0) / 4; const cy = pts.reduce((a, p) => a + p[1], 0) / 4;
+      x.setLineDash([]); x.fillStyle = 'rgba(0,0,0,.6)'; x.beginPath(); x.arc(cx, cy, 16, 0, Math.PI * 2); x.fill();
+      x.fillStyle = '#fff'; x.font = 'bold 18px system-ui, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(String(n + 1), cx, cy + 1);
+    }
+  });
 }
 // 撮影した瞬間に呼ぶ：いま写っているレシートを「撮影済み」として覚える
 function markShot() {
@@ -522,7 +548,7 @@ async function renderReview() {
       n += 1;
       const url = URL.createObjectURL(p.blob); reviewUrls.push(url);
       const b = el('button', {}, el('img', { src: url, alt: `${n}枚目`, loading: 'lazy' }), el('span', { textContent: n }),
-        ...(p.cropped === false ? [el('em', { className: 'nocrop', textContent: '未切り出し' })] : []));
+        ...(p.cropped === false ? [el('em', { className: 'nocrop', textContent: '未切り出し' })] : p.groupId ? [el('em', { className: 'multi', textContent: `まとめ撮り ${p.part}/${p.parts}` })] : []));
       b.addEventListener('click', () => openViewer(p, url));
       return b;
     }));
@@ -1120,6 +1146,8 @@ function renderSettings() {
   $('#io-section').classList.toggle('hidden', isRelayMode());
   $('#chk-crop').checked = settings.autoCrop;
   $('#chk-original').checked = settings.keepOriginal;
+  $('#chk-multi').checked = settings.multiCrop !== false;
+  $('#chk-multi').disabled = !settings.autoCrop;
   $('#chk-original').disabled = !settings.autoCrop;
   $('#crop-status').textContent = lastCrop
     ? `直近の切り出し（${lastCrop.at}）：${lastCrop.result}／${lastCrop.ms}ms／カメラ ${lastCrop.cam}／保存 ${lastCrop.out}${lastCrop.sep != null ? `／明暗差 ${lastCrop.sep}` : ''}`
@@ -1359,6 +1387,7 @@ function bind() {
   $('#btn-sync-now').addEventListener('click', refreshFlow);
   $('#btn-logout').addEventListener('click', logout);
   $('#chk-crop').addEventListener('change', (e) => { settings.autoCrop = e.target.checked; saveSettings(); renderSettings(); });
+  $('#chk-multi').addEventListener('change', (e) => { settings.multiCrop = e.target.checked; saveSettings(); });
   $('#chk-original').addEventListener('change', (e) => { settings.keepOriginal = e.target.checked; saveSettings(); });
   $('#btn-viewer-rotate').addEventListener('click', rotateViewerPhoto);
   $('#btn-export').addEventListener('click', exportSettings);

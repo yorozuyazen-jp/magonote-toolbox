@@ -187,3 +187,4 @@ h2 { font-size: 15px; margin: 24px 0 8px; color: var(--main); }
 .btn:disabled.primary { background: #9bb9b0; border-color: #9bb9b0; }
 
 .field textarea { min-height: 6.5em; resize: vertical; font: inherit; }
+.grid em.multi { position: absolute; left: 4px; right: 4px; bottom: 4px; background: rgba(31,94,74,.88); color: #fff; font-size: 11px; font-style: normal; padding: 2px 4px; border-radius: 4px; text-align: center; }

@@ -252,7 +252,28 @@
   }
   // 見つかったレシートをすべて切り出す（複数枚モード用）
   function cropAll(canvas, maxEdge) {
-    return detect(canvas).map((f) => ({ canvas: warpQuad(canvas, f.quad, maxEdge), ok: true, quad: f.quad }));
+    return findAll(canvas).map((f) => ({ canvas: warpQuad(canvas, f.quad, maxEdge), ok: true, quad: f.quad }));
   }
-  window.ReceiptCrop = { detect, warpQuad, downscale, cropLargest, cropAll };
+  // 並べて撮った複数枚のレシートを、読む順（上の段から、各段は左から）に並べて返す。
+  // 一番大きいレシートに比べて小さすぎるもの（小物・ゴミ）は除く
+  const MULTI_MIN_RATIO = 0.12;
+  function findAll(canvas, work = WORK) { return orderFound(detect(canvas, work)); }
+  function orderFound(found) {
+    if (found.length <= 1) return found;
+    const big = found[0].area;
+    const list = found.filter((f) => f.area >= big * MULTI_MIN_RATIO).map((f) => {
+      const xs = f.quad.map((p) => p[0]); const ys = f.quad.map((p) => p[1]);
+      return Object.assign({}, f, { cx: (Math.min(...xs) + Math.max(...xs)) / 2, cy: (Math.min(...ys) + Math.max(...ys)) / 2, top: Math.min(...ys), bottom: Math.max(...ys) });
+    });
+    // 縦の範囲が重なるものを同じ段とみなす
+    list.sort((a, b) => a.top - b.top);
+    const rows = [];
+    list.forEach((f) => {
+      const row = rows.find((r) => f.cy >= r.top && f.cy <= r.bottom);
+      if (row) { row.items.push(f); row.top = Math.min(row.top, f.top); row.bottom = Math.max(row.bottom, f.bottom); } else rows.push({ top: f.top, bottom: f.bottom, items: [f] });
+    });
+    rows.sort((a, b) => a.top - b.top);
+    return rows.flatMap((r) => r.items.sort((a, b) => a.cx - b.cx));
+  }
+  window.ReceiptCrop = { detect, findAll, orderFound, warpQuad, downscale, cropLargest, cropAll };
 })();
