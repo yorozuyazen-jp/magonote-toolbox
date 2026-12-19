@@ -146,15 +146,17 @@
   }
 
   // 写っているレシートを探す。戻り値：[{ quad: [[x,y]×4]（元画像の座標・左上から時計回り）, score }]（大きい順）
-  function detect(canvas) {
+  function detect(canvas, work = WORK) {
     const W = canvas.width; const H = canvas.height;
-    const scale = Math.min(1, WORK / Math.max(W, H));
+    const scale = Math.min(1, work / Math.max(W, H));
     const w = Math.max(1, Math.round(W * scale)); const h = Math.max(1, Math.round(H * scale));
     const c = document.createElement('canvas'); c.width = w; c.height = h;
     const ctx = c.getContext('2d', { willReadFrequently: true });
     ctx.drawImage(canvas, 0, 0, w, h);
     const g = boxBlur(grayOf(ctx.getImageData(0, 0, w, h).data, w * h), w, h, 2);
+    c.width = 0; c.height = 0;
     const { t, sep } = otsu(g);
+    const dbg = { t, sep: +sep.toFixed(3), comps: [] }; window.__cropDebug = dbg; // 調査用の途中経過
     if (sep < 0.45) return []; // 明るさの差がはっきりしない（背景が白っぽい等）
     let bin = new Uint8Array(w * h);
     for (let i = 0; i < bin.length; i++) bin[i] = g[i] > t ? 1 : 0;
@@ -164,7 +166,9 @@
     const found = [];
     for (const comp of components(bin, w, h)) {
       if (comp.area < MIN_AREA * w * h) continue;
-      if (comp.maxX - comp.minX >= w * 0.97 && comp.maxY - comp.minY >= h * 0.97) continue; // 画面全体＝背景
+      dbg.comps.push({ area: comp.area, box: [comp.minX, comp.minY, comp.maxX, comp.maxY] });
+      // 画面の端に触れている白い領域は、テーブルや服などの背景とみなす（レシートは枠の内側に置いて撮る）
+      if (comp.minX <= 1 || comp.minY <= 1 || comp.maxX >= w - 2 || comp.maxY >= h - 2) { dbg.comps[dbg.comps.length - 1].skip = 'edge'; continue; }
       const hull = convexHull(comp.edge);
       if (hull.length < 4) continue;
       const rect = minAreaRect(hull);
@@ -209,13 +213,16 @@
     const s = Math.min(1, maxEdge / Math.max(ow, oh));
     ow = Math.max(1, Math.round(ow * s)); oh = Math.max(1, Math.round(oh * s));
     const Hm = homography([[0, 0], [ow, 0], [ow, oh], [0, oh]], quad);
-    const W = canvas.width; const Hh = canvas.height;
-    const src = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, Hh).data;
+    // 四隅を囲む範囲だけを読み込む（iPhoneのメモリ上限対策）
+    const bx0 = Math.max(0, Math.floor(Math.min(tl[0], tr[0], br[0], bl[0]))); const by0 = Math.max(0, Math.floor(Math.min(tl[1], tr[1], br[1], bl[1])));
+    const bx1 = Math.min(canvas.width, Math.ceil(Math.max(tl[0], tr[0], br[0], bl[0])) + 1); const by1 = Math.min(canvas.height, Math.ceil(Math.max(tl[1], tr[1], br[1], bl[1])) + 1);
+    const W = Math.max(2, bx1 - bx0); const Hh = Math.max(2, by1 - by0);
+    const src = canvas.getContext('2d', { willReadFrequently: true }).getImageData(bx0, by0, W, Hh).data;
     const out = new ImageData(ow, oh); const o = out.data;
     for (let y = 0; y < oh; y++) {
       for (let x = 0; x < ow; x++) {
         const den = Hm[6] * x + Hm[7] * y + 1;
-        let sx = (Hm[0] * x + Hm[1] * y + Hm[2]) / den; let sy = (Hm[3] * x + Hm[4] * y + Hm[5]) / den;
+        let sx = (Hm[0] * x + Hm[1] * y + Hm[2]) / den - bx0; let sy = (Hm[3] * x + Hm[4] * y + Hm[5]) / den - by0;
         sx = Math.min(W - 1.001, Math.max(0, sx)); sy = Math.min(Hh - 1.001, Math.max(0, sy));
         const x0 = sx | 0; const y0 = sy | 0; const fx = sx - x0; const fy = sy - y0;
         const i00 = (y0 * W + x0) * 4; const i10 = i00 + 4; const i01 = i00 + W * 4; const i11 = i01 + 4;
@@ -240,7 +247,7 @@
   // 一番大きいレシートを切り出す。見つからなければ全体を縮小して返す
   function cropLargest(canvas, maxEdge) {
     const found = detect(canvas);
-    if (!found.length) return { canvas: downscale(canvas, maxEdge), ok: false };
+    if (!found.length) return { canvas: null, ok: false };
     return { canvas: warpQuad(canvas, found[0].quad, maxEdge), ok: true, quad: found[0].quad };
   }
   // 見つかったレシートをすべて切り出す（複数枚モード用）

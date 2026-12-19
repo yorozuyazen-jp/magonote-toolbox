@@ -52,6 +52,7 @@
 <section id="screen-camera" class="screen dark hidden">
   <video id="video" playsinline muted autoplay></video>
   <div id="guide" class="guide" aria-hidden="true"></div>
+  <canvas id="overlay" class="overlay" aria-hidden="true"></canvas>
   <div id="flash" class="flash"></div>
   <div id="tap-layer" class="tap-layer" aria-label="画面をタップして撮影"></div>
   <div id="cam-banner" class="cam-banner">
@@ -149,6 +150,7 @@
     <p class="muted small">黒っぽい無地の下敷きの上で撮ると、うまく切り出せます。見つからなかったときは写真全体を保存し、確認画面に「未切り出し」と表示します。</p>
     <label class="check"><input type="checkbox" id="chk-original"> 切り出し前の写真も一緒に保存する</label>
     <p class="muted small">「…_元画像.jpg」として同じフォルダに保存します（容量は約2倍）。</p>
+    <p id="crop-status" class="muted small"></p>
     <label class="field">長辺のサイズ
       <select id="sel-maxedge">
         <option value="2000">2000px（軽め）</option>

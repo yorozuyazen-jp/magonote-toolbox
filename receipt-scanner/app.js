@@ -281,9 +281,9 @@ async function startCamera() {
     const caps = track.getCapabilities ? track.getCapabilities() : {};
     $('#btn-torch').classList.toggle('hidden', !caps.torch);
     try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* 任意 */ }
-    resetAuto();
+    resetLive();
     renderAutoButton();
-    if (settings.autoShutter) startAutoLoop();
+    startLive();
     const hint = $('#tap-hint');
     hint.classList.remove('fade');
     setTimeout(() => hint.classList.add('fade'), 3500);
@@ -293,7 +293,7 @@ async function startCamera() {
 }
 function showCamError(msg) { const e = $('#cam-error'); e.textContent = msg; e.classList.remove('hidden'); }
 function stopCamera() {
-  stopAutoLoop();
+  stopLive();
   if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
   $('#video').srcObject = null;
   torchOn = false;
@@ -306,16 +306,17 @@ async function toggleTorch() {
   try { torchOn = !torchOn; await track.applyConstraints({ advanced: [{ torch: torchOn }] }); } catch { toast('ライトを切り替えられませんでした'); }
 }
 function splashShowing() { const s = $('#splash'); return !s.classList.contains('hidden') && !s.classList.contains('fade'); }
+let lastCrop = null; // 直近の切り出し結果（設定画面に表示。うまくいかないときの調査用）
 async function capture() {
   const video = $('#video');
   const c = selClient();
   if (busy || !stream || !video.videoWidth || !c || splashShowing()) return;
   busy = true;
   // 手動で撮ったときも「直前に撮った画面」として覚え、自動シャッターが同じレシートを撮り直さないようにする
-  lastShotFrame = sampleFrame(); lastShotAt = performance.now(); stableSince = 0;
+  markShot();
   try {
-    // 切り出しのため、カメラの解像度のまま取り込む（長辺4000pxまで）
-    const scale = Math.min(1, 4000 / Math.max(video.videoWidth, video.videoHeight));
+    // 切り出しのため、高めの解像度で取り込む（長辺3200pxまで。iPhoneのメモリ上限対策）
+    const scale = Math.min(1, 3200 / Math.max(video.videoWidth, video.videoHeight));
     const canvas = $('#canvas');
     canvas.width = Math.round(video.videoWidth * scale); canvas.height = Math.round(video.videoHeight * scale);
     canvas.getContext('2d', { willReadFrequently: true }).drawImage(video, 0, 0, canvas.width, canvas.height);
@@ -326,17 +327,23 @@ async function capture() {
     await new Promise((r) => setTimeout(r, 30)); // 光る演出を先に出す
     const q = Number(settings.quality);
     const toJpeg = (cv) => new Promise((r) => cv.toBlob(r, 'image/jpeg', q));
-    let out = { canvas: ReceiptCrop.downscale(canvas, settings.maxEdge), ok: false };
-    let cropTried = false;
+    let out = { canvas: null, ok: false };
+    let cropTried = false; let cropError = '';
+    const t0 = performance.now();
     if (settings.autoCrop) {
       cropTried = true;
-      try { out = ReceiptCrop.cropLargest(canvas, settings.maxEdge); } catch (e) { console.warn(e); }
+      try { out = ReceiptCrop.cropLargest(canvas, settings.maxEdge); } catch (e) { cropError = e?.message || String(e); console.warn(e); }
     }
+    if (!out.canvas) out.canvas = ReceiptCrop.downscale(canvas, settings.maxEdge);
+    lastCrop = { at: new Date().toLocaleTimeString(), result: !cropTried ? 'オフ' : out.ok ? '成功' : cropError ? `エラー：${cropError}` : '見つからず',
+      ms: Math.round(performance.now() - t0), cam: `${video.videoWidth}×${video.videoHeight}`, out: `${out.canvas.width}×${out.canvas.height}`, sep: window.__cropDebug?.sep };
     const blob = await toJpeg(out.canvas);
     if (!blob) throw new Error('画像を作れませんでした');
     const original = settings.keepOriginal && out.ok ? await toJpeg(ReceiptCrop.downscale(canvas, settings.maxEdge)) : null;
     await putPhoto({ id: uid(), clientId: c.id, nodeId: sel.nodeId, ym, takenAt: Date.now(), blob, original, cropped: out.ok, w: out.canvas.width, h: out.canvas.height });
-    if (cropTried && !out.ok) toast('レシートを見つけられなかったので、写真全体を保存しました', 2500);
+    if (cropError) toast(`切り出し中にエラーが起きたので、写真全体を保存しました（${cropError}）`, 5000);
+    else if (cropTried && !out.ok) toast('レシートを見つけられなかったので、写真全体を保存しました', 2500);
+    if (out.canvas !== canvas) { out.canvas.width = 0; out.canvas.height = 0; } // メモリを早めに解放
     shotCount += 1;
     $('#cam-count').textContent = shotCount;
     if (thumbUrl) URL.revokeObjectURL(thumbUrl);
@@ -350,85 +357,129 @@ async function capture() {
 }
 function camClose() { const c = selClient(); show(c && c.tree.length ? 'dest' : 'home'); }
 
-// ================================================================ 自動シャッター
-// 枠の中を小さな白黒画像にして 0.1 秒ごとに比べ、次の3つがそろったら撮影する。
-//  1) 文字などの細かい模様がある（レシートが置かれている）
-//  2) 直前に撮った画面と十分に違う（次のレシートに替わった）
-//  3) 一定時間ほとんど動いていない（手ぶれ・置き直しが終わった）
+// ================================================================ ライブ認識と自動シャッター
+// カメラ映像を 0.15 秒ごとに小さく取り込み、レシートの四隅を探して画面に描く。
+// 自動シャッターは、次の3つがそろったら撮影する。
+//  1) レシートが見つかっている
+//  2) 四隅の位置が一定時間ほぼ動いていない（手持ちの細かな揺れは許す）
+//  3) 前に撮ったレシートとは別のもの（いったん取り除いたか、別のレシートに替えた）
 const AUTO = {
-  intervalMs: 100,
-  sampleW: 96,       // 比較用画像の横幅(px)
-  motionMax: 3.0,    // これ以下なら「止まっている」（直前のコマとの平均差）
-  changeMin: 9.0,    // 直前に撮った画面とこれ以上違えば「別のレシート」
-  edgeMin: 5.0,      // これ以上なら「レシートがある」（模様の細かさ）
-  stableMs: 800,     // 止まってから撮るまでの時間
+  intervalMs: 150,
+  previewSize: 360,  // 認識に使う縮小サイズ（長辺）
+  stableMs: 700,     // 止まってから撮るまでの時間
+  moveTol: 0.04,     // 四隅のずれの許容（レシートの対角線に対する割合）
+  changeMin: 16,     // 前に撮ったレシートとの見た目の違い。これ以上なら別のレシート
+  goneTicks: 2,      // 何回続けて見えなければ「取り除いた」とみなすか
   cooldownMs: 1200,  // 撮影後、次を撮るまで最低限あける時間
 };
-const sampleCanvas = document.createElement('canvas');
-const sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
-let autoTimer = null; let prevFrame = null; let lastShotFrame = null; let lastShotAt = -Infinity; let stableSince = 0;
+const previewCanvas = document.createElement('canvas');
+let liveTimer = null; let liveQuad = null; let liveK = 1; let liveHist = [];
+let lastSig = null; let armed = true; let goneCount = 0; let lastShotAt = -Infinity;
 window.__autoDebug = null;
-function sampleFrame() {
+
+const liveOn = () => settings.autoShutter || settings.autoCrop;
+function grabPreview() {
   const v = $('#video');
-  if (!v.videoWidth) return null;
-  const sx = v.videoWidth * 0.1; const sy = v.videoHeight * 0.14; const sw = v.videoWidth * 0.8; const sh = v.videoHeight * 0.64;
-  const w = AUTO.sampleW; const h = Math.max(1, Math.round((w * sh) / sw));
-  sampleCanvas.width = w; sampleCanvas.height = h;
-  sampleCtx.drawImage(v, sx, sy, sw, sh, 0, 0, w, h);
-  const d = sampleCtx.getImageData(0, 0, w, h).data;
-  const g = new Float32Array(w * h); let sum = 0;
-  for (let i = 0; i < g.length; i++) { g[i] = d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114; sum += g[i]; }
-  const mean = sum / g.length;
-  for (let i = 0; i < g.length; i++) g[i] -= mean; // 明るさの自動調整の影響を打ち消す
-  return { g, w, h };
+  if (!v.videoWidth) return false;
+  liveK = Math.min(1, AUTO.previewSize / Math.max(v.videoWidth, v.videoHeight));
+  previewCanvas.width = Math.round(v.videoWidth * liveK); previewCanvas.height = Math.round(v.videoHeight * liveK);
+  previewCanvas.getContext('2d', { willReadFrequently: true }).drawImage(v, 0, 0, previewCanvas.width, previewCanvas.height);
+  return true;
 }
-function frameDiff(a, b) {
-  if (!a || !b || a.g.length !== b.g.length) return Infinity;
-  let s = 0; for (let i = 0; i < a.g.length; i++) s += Math.abs(a.g[i] - b.g[i]);
-  return s / a.g.length;
+// レシートの見た目の要約（16×32の白黒・明るさをそろえる）。別のレシートに替えたかの判定に使う
+const sigCanvas = document.createElement('canvas'); sigCanvas.width = 16; sigCanvas.height = 32;
+function signature(quad) {
+  const small = ReceiptCrop.warpQuad(previewCanvas, quad, 64);
+  const x = sigCanvas.getContext('2d', { willReadFrequently: true });
+  x.setTransform(1, 0, 0, 1, 0, 0);
+  if (small.width > small.height) { x.translate(16, 0); x.rotate(Math.PI / 2); x.drawImage(small, 0, 0, 32, 16); } else x.drawImage(small, 0, 0, 16, 32);
+  const d = x.getImageData(0, 0, 16, 32).data; const g = new Float32Array(512); let m = 0;
+  for (let i = 0; i < 512; i++) { g[i] = d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114; m += g[i]; }
+  m /= 512; for (let i = 0; i < 512; i++) g[i] -= m;
+  return g;
 }
-function edgeLevel(f) {
-  let s = 0; let n = 0;
-  for (let y = 0; y < f.h - 1; y++) for (let x = 0; x < f.w - 1; x++) { const i = y * f.w + x; s += Math.abs(f.g[i + 1] - f.g[i]) + Math.abs(f.g[i + f.w] - f.g[i]); n += 1; }
-  return n ? s / n : 0;
-}
-const AUTO_TEXT = { empty: 'レシートを枠に入れてください', same: '次のレシートに替えてください', moving: '動きが止まるのを待っています', steady: 'そのまま…', shot: '撮影しました' };
-function setAutoState(state, progress) {
-  $('#auto-text').textContent = AUTO_TEXT[state];
-  $('#auto-bar').style.width = `${Math.round(progress * 100)}%`;
-  $('#guide').classList.toggle('steady', state === 'steady');
-  $('#guide').classList.toggle('shot', state === 'shot');
-}
-function autoTick() {
-  autoTimer = null;
-  if (!settings.autoShutter || currentScreen !== 'camera' || !stream) return;
-  const f = sampleFrame();
-  if (f && !splashShowing()) {
+const sigDiff = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]); return s / a.length; };
+const quadDiag = (q) => Math.hypot(q[0][0] - q[2][0], q[0][1] - q[2][1]);
+const quadShift = (a, b) => Math.max(...a.map((p, i) => Math.hypot(p[0] - b[i][0], p[1] - b[i][1])));
+
+const LIVE_TEXT = {
+  none: 'レシートを黒い下敷きの上に置いてください',
+  moving: 'レシートを認識しました。手を止めてください',
+  steady: 'そのまま…',
+  shot: '撮影しました',
+  same: '撮影済みです。次のレシートに替えてください',
+};
+function liveTick() {
+  liveTimer = null;
+  if (currentScreen !== 'camera' || !stream || !liveOn()) { drawOverlay(null); return; }
+  if (!splashShowing() && grabPreview()) {
     const now = performance.now();
-    const motion = frameDiff(f, prevFrame); prevFrame = f;
-    const edge = edgeLevel(f);
-    const change = lastShotFrame ? frameDiff(f, lastShotFrame) : Infinity;
-    const hasContent = edge >= AUTO.edgeMin; const changed = change >= AUTO.changeMin;
-    const cooled = now - lastShotAt >= AUTO.cooldownMs; const still = motion <= AUTO.motionMax;
-    if (hasContent && changed && cooled && still) { if (!stableSince) stableSince = now; } else stableSince = 0;
-    const progress = stableSince ? Math.min(1, (now - stableSince) / AUTO.stableMs) : 0;
-    window.__autoDebug = { motion, edge, change, progress };
-    if (!cooled) setAutoState('shot', 1);
-    else if (!hasContent) setAutoState('empty', 0);
-    else if (!changed) setAutoState('same', 0);
-    else if (!stableSince) setAutoState('moving', 0);
-    else setAutoState('steady', progress);
-    if (progress >= 1 && !busy) capture();
+    let q = null;
+    try { q = ReceiptCrop.detect(previewCanvas, AUTO.previewSize)[0]?.quad || null; } catch (e) { console.warn(e); }
+    liveQuad = q;
+    let stableFor = 0; let diff = null;
+    if (!q) {
+      goneCount += 1; liveHist = [];
+      if (goneCount >= AUTO.goneTicks) armed = true; // レシートを取り除いた
+    } else {
+      goneCount = 0;
+      liveHist.push({ t: now, q });
+      while (liveHist.length && now - liveHist[0].t > AUTO.stableMs * 2) liveHist.shift();
+      // 四隅が許容範囲に収まり続けている時間
+      const tol = Math.max(AUTO.moveTol * quadDiag(q), 3);
+      let since = now;
+      for (let i = liveHist.length - 1; i >= 0; i--) { if (quadShift(liveHist[i].q, q) > tol) break; since = liveHist[i].t; }
+      stableFor = now - since;
+      if (!armed && lastSig) { diff = sigDiff(signature(q), lastSig); if (diff >= AUTO.changeMin) armed = true; } // 別のレシートに替えた
+    }
+    const cooled = now - lastShotAt >= AUTO.cooldownMs;
+    const progress = q && armed && cooled ? Math.min(1, stableFor / AUTO.stableMs) : 0;
+    const state = !cooled ? 'shot' : !q ? 'none' : !armed ? 'same' : stableFor < 150 ? 'moving' : 'steady';
+    window.__autoDebug = { found: Boolean(q), armed, stableFor: Math.round(stableFor), diff: diff == null ? null : Math.round(diff), state };
+    if (settings.autoShutter) {
+      $('#auto-text').textContent = LIVE_TEXT[state];
+      $('#auto-bar').style.width = `${Math.round(progress * 100)}%`;
+    }
+    drawOverlay(q, state, progress);
+    if (settings.autoShutter && progress >= 1 && !busy) capture();
   }
-  autoTimer = setTimeout(autoTick, AUTO.intervalMs);
+  liveTimer = setTimeout(liveTick, AUTO.intervalMs);
 }
-function resetAuto() { prevFrame = null; lastShotFrame = null; lastShotAt = -Infinity; stableSince = 0; }
-function startAutoLoop() { $('#auto-status').classList.remove('hidden'); if (!autoTimer) autoTimer = setTimeout(autoTick, AUTO.intervalMs); }
-function stopAutoLoop() { if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; } $('#auto-status').classList.add('hidden'); $('#guide').classList.remove('steady', 'shot'); }
+// 認識したレシートの四隅を、映像の上に描く（video は object-fit: cover）
+function drawOverlay(q, state, progress) {
+  const ov = $('#overlay'); const v = $('#video');
+  const cw = ov.clientWidth; const ch = ov.clientHeight; const dpr = window.devicePixelRatio || 1;
+  if (ov.width !== Math.round(cw * dpr) || ov.height !== Math.round(ch * dpr)) { ov.width = Math.round(cw * dpr); ov.height = Math.round(ch * dpr); }
+  const x = ov.getContext('2d');
+  x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, cw, ch);
+  if (!q || !v.videoWidth) return;
+  const s = Math.max(cw / v.videoWidth, ch / v.videoHeight);
+  const dx = (cw - v.videoWidth * s) / 2; const dy = (ch - v.videoHeight * s) / 2;
+  const pts = q.map((p) => [(p[0] / liveK) * s + dx, (p[1] / liveK) * s + dy]);
+  const color = { steady: '#f2c744', shot: '#4cd07d', same: 'rgba(255,255,255,.55)', moving: '#ffffff' }[state] || '#ffffff';
+  x.beginPath(); pts.forEach((p, i) => (i ? x.lineTo(p[0], p[1]) : x.moveTo(p[0], p[1]))); x.closePath();
+  x.fillStyle = state === 'steady' ? `rgba(242,199,68,${0.12 + 0.25 * (progress || 0)})` : state === 'shot' ? 'rgba(76,208,125,.25)' : 'rgba(255,255,255,.08)';
+  x.fill();
+  x.lineWidth = 4; x.lineJoin = 'round'; x.strokeStyle = color; x.setLineDash(state === 'same' ? [10, 8] : []); x.stroke();
+}
+// 撮影した瞬間に呼ぶ：いま写っているレシートを「撮影済み」として覚える
+function markShot() {
+  lastShotAt = performance.now(); liveHist = [];
+  lastSig = liveQuad ? signature(liveQuad) : null;
+  armed = !lastSig; // 見た目を覚えられなかったときは、次もすぐ撮れるようにする
+}
+function resetLive() { liveHist = []; liveQuad = null; lastSig = null; armed = true; goneCount = 0; lastShotAt = -Infinity; }
+function startLive() {
+  $('#auto-status').classList.toggle('hidden', !settings.autoShutter);
+  $('#guide').classList.toggle('hidden', liveOn());
+  if (liveOn() && !liveTimer) liveTimer = setTimeout(liveTick, AUTO.intervalMs);
+}
+function stopLive() { if (liveTimer) { clearTimeout(liveTimer); liveTimer = null; } $('#auto-status').classList.add('hidden'); drawOverlay(null); }
 function renderAutoButton() { const b = $('#btn-auto'); b.textContent = settings.autoShutter ? '自動 ON' : '自動 OFF'; b.setAttribute('aria-pressed', String(settings.autoShutter)); }
 function toggleAuto() {
   settings.autoShutter = !settings.autoShutter; saveSettings(); renderAutoButton();
-  if (settings.autoShutter && stream) { prevFrame = null; stableSince = 0; startAutoLoop(); } else stopAutoLoop();
+  liveHist = [];
+  if (stream) { stopLive(); startLive(); }
 }
 
 // ================================================================ 4. 確認
@@ -483,8 +534,13 @@ function openViewer(photo, url) {
   $('#viewer').classList.remove('hidden');
 }
 // 確認画面で90度ずつ回転（右回り）。上下逆さ・横向きに切り出されたとき用
+let rotating = false;
 async function rotateViewerPhoto() {
-  if (!viewerPhoto) return;
+  if (!viewerPhoto || rotating) return; // 連打しても1回ずつ順番に回す
+  rotating = true;
+  try { await rotateOnce(); } finally { rotating = false; }
+}
+async function rotateOnce() {
   const rot = async (blob) => {
     const bmp = await createImageBitmap(blob);
     const cv = el('canvas', { width: bmp.height, height: bmp.width });
@@ -811,6 +867,9 @@ function renderSettings() {
   $('#chk-crop').checked = settings.autoCrop;
   $('#chk-original').checked = settings.keepOriginal;
   $('#chk-original').disabled = !settings.autoCrop;
+  $('#crop-status').textContent = lastCrop
+    ? `直近の切り出し（${lastCrop.at}）：${lastCrop.result}／${lastCrop.ms}ms／カメラ ${lastCrop.cam}／保存 ${lastCrop.out}${lastCrop.sep != null ? `／明暗差 ${lastCrop.sep}` : ''}`
+    : '直近の切り出し：まだ撮影していません';
   updateGoogleStatus();
 }
 function exportSettings() {
