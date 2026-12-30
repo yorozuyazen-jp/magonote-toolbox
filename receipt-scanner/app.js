@@ -8,7 +8,7 @@
  */
 
 // 画面（index.html）とプログラム（app.js）の版がずれていたら（古いキャッシュが残っていたとき）、キャッシュを消して読み込み直す
-const BUILD = '34'; // index.html の data-build と sw.js の版とそろえる
+const BUILD = '35'; // index.html の data-build と sw.js の版とそろえる
 if (document.body.dataset.build !== BUILD) {
   let tried = false; try { tried = sessionStorage.getItem('magonote.rs.reload') === BUILD; sessionStorage.setItem('magonote.rs.reload', BUILD); } catch { /* 続ける */ }
   if (!tried) {
@@ -67,7 +67,8 @@ const KINDS = {
 const KIND_ORDER = ['receipt', 'bank', 'card', 'doc'];
 const kindOf = (k) => (KINDS[k] ? k : 'receipt');
 const isPaged = (k) => k === 'card' || k === 'doc'; // 何ページか撮って1つのPDFにまとめる
-const DOC_EDGE = 2400; // 通帳・明細・書類は細かい字が読めるよう、長辺をこの大きさ以上で保存する
+const DOC_EDGE = 3000; // 通帳・明細・書類は細かい字が読めるよう、長辺をこの大きさ以上で保存する（A4を200dpi相当以上に）
+const HQ_EDGE = 4000;  // 高画質で撮った写真を処理するときの長辺の上限（スマホのメモリ対策）
 // 保存できる形式と拡張子
 const FILE_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'application/pdf': 'pdf', 'text/csv': 'csv' };
 const filesOf = (p, name) => (p.original ? [[name, p.blob], [origName(name), p.original]] : [[name, p.blob]]);
@@ -96,7 +97,7 @@ function toast(msg, ms = 3000) {
 const SETTINGS_KEY = 'magonote.receipt-scanner.settings.v1';
 // 事業者の色（取り違え防止用）。落ち着いた伝統色から：藍・弁柄・若竹・山吹茶・江戸紫・錆浅葱・蘇芳・鼠・焦茶・墨
 const COLORS = ['#1e4a73', '#8e3a2e', '#3b7a57', '#9a6a12', '#5f4b8b', '#3f7680', '#8f2e4b', '#5a5a5a', '#6e4a2c', '#2b2b2b'];
-const DEFAULTS = { clients: [], maxEdge: 2400, quality: 0.85, autoShutter: false, autoCrop: true, multiCrop: true, autoRotate: true, sideRotate: 270, keepOriginal: false };
+const DEFAULTS = { docLive: false, clients: [], maxEdge: 2400, quality: 0.85, autoShutter: false, autoCrop: true, multiCrop: true, autoRotate: true, sideRotate: 270, keepOriginal: false };
 function normalizeClient(c, i) {
   return {
     id: c.id || uid(), code: c.code || 'X', name: c.name || '', color: c.color || COLORS[i % COLORS.length],
@@ -403,7 +404,7 @@ let curDoc = null; // { id, pages }
 function endDoc() { curDoc = null; renderKindBar(); }
 function setCamKind(k) {
   if (k === camKind) return;
-  camKind = k; endDoc();
+  camKind = k; endDoc(); applyCamMode();
   toast(k === 'receipt' ? 'レシートとして撮ります' : `${KINDS[k].label}として撮ります（何ページでも続けて撮れます）`, 2200);
 }
 function renderKindBar() {
@@ -443,10 +444,26 @@ async function startCamera() {
   $('#cam-thumb-img').removeAttribute('src');
   shotCount = (await allPhotosMeta()).filter((p) => p.clientId === c.id && p.ym === ym && p.nodeId === sel.nodeId).length;
   $('#cam-count').textContent = shotCount;
+  applyCamMode();
+}
+// 書類・通帳・カード明細は、ふだんはスマホ本来のカメラで高画質に撮る（「連続」に切り替えると今までの速い撮り方）
+const hqMode = () => camKind !== 'receipt' && !settings.docLive;
+function applyCamMode() {
+  const hq = hqMode();
+  $('#screen-camera').classList.toggle('hq', hq);
+  $('#hq-panel').classList.toggle('hidden', !hq);
+  $('#btn-doc-mode').classList.toggle('hidden', camKind === 'receipt');
+  $('#btn-doc-mode').textContent = settings.docLive ? '撮り方：連続' : '撮り方：高画質';
+  $('#btn-doc-mode').setAttribute('aria-pressed', String(!settings.docLive));
+  if (hq) { if (stream) stopCamera(); $('#cam-error').classList.add('hidden'); }
+  else if (!stream && currentScreen === 'camera') startStream();
+}
+async function startStream() {
   if (!navigator.mediaDevices?.getUserMedia) { showCamError('このブラウザではカメラを使えません。ファイルの取り込みはできます。'); return; }
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 4096 }, height: { ideal: 4096 } } });
-    if (currentScreen !== 'camera') { stopCamera(); return; }
+    const st = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 4096 }, height: { ideal: 4096 } } });
+    if (currentScreen !== 'camera' || hqMode() || stream) { st.getTracks().forEach((t) => t.stop()); return; }
+    stream = st;
     const video = $('#video');
     video.srcObject = stream;
     await video.play().catch(() => {});
@@ -501,71 +518,96 @@ async function capture() {
     requestAnimationFrame(() => requestAnimationFrame(() => flash.classList.remove('on')));
     navigator.vibrate?.(30);
     await new Promise((r) => setTimeout(r, 30)); // 光る演出を先に出す
-    const kind = camKind;
-    const receipt = kind === 'receipt';
-    const q = receipt ? Number(settings.quality) : Math.max(Number(settings.quality), 0.85);
-    const edge = receipt ? settings.maxEdge : Math.max(Number(settings.maxEdge), DOC_EDGE);
-    const toJpeg = (cv) => new Promise((r) => cv.toBlob(r, 'image/jpeg', q));
-    let quads = []; let rot = 0;
-    let cropTried = false; let cropError = '';
-    const t0 = performance.now();
-    if (settings.autoCrop) {
-      cropTried = true;
-      try {
-        // 複数枚モードなら見つかったレシートをすべて、そうでなければ一番大きい1枚（通帳・明細・書類はいつも1枚）
-        const found = receipt && settings.multiCrop ? ReceiptCrop.pickAll(ReceiptCrop.detect(canvas)) : ReceiptCrop.detect(canvas).slice(0, 1);
-        rot = receipt ? sideRot(found) : 0; // 横長の書類もあるので、書類は自動で回さない（確認画面で回せる）
-        quads = ReceiptCrop.orderFound(found, rot, canvas.width, canvas.height).map((f) => f.quad); // 縦向きに直したあとの読む順
-      } catch (e) { cropError = e?.message || String(e); console.warn(e); }
-    }
-    const takenAt = Date.now();
-    const groupId = quads.length > 1 ? uid() : null; // 1枚の写真から切り出したものの組
-    const pieces = quads.length ? quads : [null];
-    // 撮った写真全体（縮小）を端末に残しておく：あとで四隅を手で直せるように。送るのは「元画像を残す」設定のときだけ
-    const srcCv = ReceiptCrop.downscale(canvas, edge);
-    const k = srcCv.width / canvas.width; const srcW = srcCv.width; const srcH = srcCv.height;
-    const src = await toJpeg(srcCv);
-    if (srcCv !== canvas) { srcCv.width = 0; srcCv.height = 0; }
-    // 元画像は組の最初の1枚にだけ付ける（同じ写真を何度も保存しない）
-    const original = receipt && settings.keepOriginal && quads.length ? src : null;
-    // 書類は、撮っている途中の書類の次のページにする
-    let docId = null; let page = 0;
-    if (isPaged(kind)) { if (!curDoc) curDoc = { id: uid(), pages: 0 }; curDoc.pages += 1; docId = curDoc.id; page = curDoc.pages; }
-    let lastBlob = null; let outSize = '';
-    for (let i = 0; i < pieces.length; i++) {
-      let cv;
-      try {
-        cv = pieces[i] ? ReceiptCrop.warpQuad(canvas, pieces[i], edge) : ReceiptCrop.downscale(canvas, edge);
-        if (rot && pieces[i]) { const r = ReceiptCrop.rotateCanvas(cv, rot); cv.width = 0; cv.height = 0; cv = r; }
-      } catch (e) { cropError = e?.message || String(e); console.warn(e); continue; }
-      const blob = await toJpeg(cv);
-      if (!blob) throw new Error('画像を作れませんでした');
-      await putPhoto({ id: uid(), relay: activeRelayKey(), clientId: c.id, nodeId: sel.nodeId, ym, takenAt: takenAt + i, blob, original: i === 0 ? original : null, cropped: Boolean(pieces[i]),
-        kind, docId, page: docId ? page : undefined, mime: 'image/jpeg',
-        groupId, part: groupId ? i + 1 : undefined, parts: groupId ? pieces.length : undefined, autoRot: pieces[i] && rot ? rot : 0, userRot: 0, outRot: pieces[i] && rot ? rot : 0,
-        src, srcW, srcH, quad: pieces[i] ? pieces[i].map((pt) => [pt[0] * k, pt[1] * k]) : null, w: cv.width, h: cv.height });
-      outSize = outSize || `${cv.width}×${cv.height}`;
-      if (cv !== canvas) { cv.width = 0; cv.height = 0; } // メモリを早めに解放
-      lastBlob = blob; shotCount += 1;
-    }
-    lastCrop = { at: new Date().toLocaleTimeString(), result: !cropTried ? 'オフ' : quads.length > 1 ? `成功（${quads.length}枚）` : quads.length ? '成功' : cropError ? `エラー：${cropError}` : '見つからず',
-      ms: Math.round(performance.now() - t0), cam: `${video.videoWidth}×${video.videoHeight}`, out: outSize, sep: window.__cropDebug?.sep };
-    if (!lastBlob) throw new Error(cropError || '画像を作れませんでした');
-    if (docId) renderKindBar();
-    if (cropError) toast(`切り出し中にエラーが起きました（${cropError}）`, 5000);
-    else if (docId) toast(`${page}ページ目を撮りました${quads.length ? '' : '（紙のふちを見つけられなかったので、写真全体を保存しました）'}`, 2000);
-    else if (quads.length > 1) toast(`${quads.length}枚のレシートを切り出しました${rot ? '（縦向きに直しました）' : ''}`, 2500);
-    else if (rot) toast('横向きだったので、縦向きに直しました', 2000);
-    else if (cropTried && !quads.length) toast(`${receipt ? 'レシート' : '紙のふち'}を見つけられなかったので、写真全体を保存しました`, 2500);
-    $('#cam-count').textContent = shotCount;
-    if (thumbUrl) URL.revokeObjectURL(thumbUrl);
-    thumbUrl = URL.createObjectURL(lastBlob);
-    $('#cam-thumb-img').src = thumbUrl;
+    await shootCanvas(canvas, c, `${video.videoWidth}×${video.videoHeight}`);
   } catch (e) {
     toast(`保存に失敗しました：${e.message}`);
   } finally {
     busy = false;
   }
+}
+// 高画質で撮る：スマホ本来のカメラで撮った写真を受け取り、同じ切り出しにかける
+async function captureHq(file) {
+  const c = selClient();
+  if (!file || !c || busy) return;
+  busy = true;
+  try {
+    let bmp;
+    try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch { bmp = await createImageBitmap(file); }
+    const scale = Math.min(1, HQ_EDGE / Math.max(bmp.width, bmp.height));
+    const canvas = $('#canvas');
+    canvas.width = Math.round(bmp.width * scale); canvas.height = Math.round(bmp.height * scale);
+    canvas.getContext('2d', { willReadFrequently: true }).drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    const size = `${bmp.width}×${bmp.height}`; bmp.close?.();
+    await shootCanvas(canvas, c, size);
+    canvas.width = 1; canvas.height = 1; // メモリを早めに解放
+  } catch (e) {
+    toast(`写真を読み込めませんでした：${e.message}`, 5000);
+  } finally {
+    busy = false;
+  }
+}
+// 撮った画像（キャンバス）から切り出して、端末に一時保存する。動画の1コマでも、高画質で撮った写真でも同じ
+async function shootCanvas(canvas, c, camSize) {
+  const kind = camKind;
+  const receipt = kind === 'receipt';
+  const q = receipt ? Number(settings.quality) : Math.max(Number(settings.quality), 0.85);
+  const edge = receipt ? settings.maxEdge : Math.max(Number(settings.maxEdge), DOC_EDGE);
+  const toJpeg = (cv) => new Promise((r) => cv.toBlob(r, 'image/jpeg', q));
+  let quads = []; let rot = 0;
+  let cropTried = false; let cropError = '';
+  const t0 = performance.now();
+  if (settings.autoCrop) {
+    cropTried = true;
+    try {
+      // 複数枚モードなら見つかったレシートをすべて、そうでなければ一番大きい1枚（通帳・明細・書類はいつも1枚）
+      const found = receipt && settings.multiCrop ? ReceiptCrop.pickAll(ReceiptCrop.detect(canvas)) : ReceiptCrop.detect(canvas).slice(0, 1);
+      rot = receipt ? sideRot(found) : 0; // 横長の書類もあるので、書類は自動で回さない（確認画面で回せる）
+      quads = ReceiptCrop.orderFound(found, rot, canvas.width, canvas.height).map((f) => f.quad); // 縦向きに直したあとの読む順
+    } catch (e) { cropError = e?.message || String(e); console.warn(e); }
+  }
+  const takenAt = Date.now();
+  const groupId = quads.length > 1 ? uid() : null; // 1枚の写真から切り出したものの組
+  const pieces = quads.length ? quads : [null];
+  // 撮った写真全体（縮小）を端末に残しておく：あとで四隅を手で直せるように。送るのは「元画像を残す」設定のときだけ
+  const srcCv = ReceiptCrop.downscale(canvas, edge);
+  const k = srcCv.width / canvas.width; const srcW = srcCv.width; const srcH = srcCv.height;
+  const src = await toJpeg(srcCv);
+  if (srcCv !== canvas) { srcCv.width = 0; srcCv.height = 0; }
+  // 元画像は組の最初の1枚にだけ付ける（同じ写真を何度も保存しない）
+  const original = receipt && settings.keepOriginal && quads.length ? src : null;
+  // 書類は、撮っている途中の書類の次のページにする
+  let docId = null; let page = 0;
+  if (isPaged(kind)) { if (!curDoc) curDoc = { id: uid(), pages: 0 }; curDoc.pages += 1; docId = curDoc.id; page = curDoc.pages; }
+  let lastBlob = null; let outSize = '';
+  for (let i = 0; i < pieces.length; i++) {
+    let cv;
+    try {
+      cv = pieces[i] ? ReceiptCrop.warpQuad(canvas, pieces[i], edge) : ReceiptCrop.downscale(canvas, edge);
+      if (rot && pieces[i]) { const r = ReceiptCrop.rotateCanvas(cv, rot); cv.width = 0; cv.height = 0; cv = r; }
+    } catch (e) { cropError = e?.message || String(e); console.warn(e); continue; }
+    const blob = await toJpeg(cv);
+    if (!blob) throw new Error('画像を作れませんでした');
+    await putPhoto({ id: uid(), relay: activeRelayKey(), clientId: c.id, nodeId: sel.nodeId, ym, takenAt: takenAt + i, blob, original: i === 0 ? original : null, cropped: Boolean(pieces[i]),
+      kind, docId, page: docId ? page : undefined, mime: 'image/jpeg',
+      groupId, part: groupId ? i + 1 : undefined, parts: groupId ? pieces.length : undefined, autoRot: pieces[i] && rot ? rot : 0, userRot: 0, outRot: pieces[i] && rot ? rot : 0,
+      src, srcW, srcH, quad: pieces[i] ? pieces[i].map((pt) => [pt[0] * k, pt[1] * k]) : null, w: cv.width, h: cv.height });
+    outSize = outSize || `${cv.width}×${cv.height}`;
+    if (cv !== canvas) { cv.width = 0; cv.height = 0; } // メモリを早めに解放
+    lastBlob = blob; shotCount += 1;
+  }
+  lastCrop = { at: new Date().toLocaleTimeString(), result: !cropTried ? 'オフ' : quads.length > 1 ? `成功（${quads.length}枚）` : quads.length ? '成功' : cropError ? `エラー：${cropError}` : '見つからず',
+    ms: Math.round(performance.now() - t0), cam: camSize, out: outSize, sep: window.__cropDebug?.sep };
+  if (!lastBlob) throw new Error(cropError || '画像を作れませんでした');
+  if (docId) renderKindBar();
+  if (cropError) toast(`切り出し中にエラーが起きました（${cropError}）`, 5000);
+  else if (docId) toast(`${page}ページ目を撮りました${quads.length ? '' : '（紙のふちを見つけられなかったので、写真全体を保存しました）'}`, 2000);
+  else if (quads.length > 1) toast(`${quads.length}枚のレシートを切り出しました${rot ? '（縦向きに直しました）' : ''}`, 2500);
+  else if (rot) toast('横向きだったので、縦向きに直しました', 2000);
+  else if (cropTried && !quads.length) toast(`${receipt ? 'レシート' : '紙のふち'}を見つけられなかったので、写真全体を保存しました`, 2500);
+  $('#cam-count').textContent = shotCount;
+  if (thumbUrl) URL.revokeObjectURL(thumbUrl);
+  thumbUrl = URL.createObjectURL(lastBlob);
+  $('#cam-thumb-img').src = thumbUrl;
 }
 // スマホにあるファイル（PDF・CSV・画像）を取り込む。元の形式のまま保存し、元の名前はドライブの説明欄に残す
 const IMPORT_MAX = 15 * 1024 * 1024;
@@ -1955,6 +1997,9 @@ function bind() {
   $$('#kind-switch button').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); setCamKind(b.dataset.kind); }));
   $('#btn-doc-next').addEventListener('click', (e) => { e.stopPropagation(); if (curDoc) toast(`${curDoc.pages}ページの${KINDS[camKind].label}を1つにまとめました。次の書類を撮れます`, 2500); endDoc(); });
   $('#btn-import').addEventListener('click', (e) => { e.stopPropagation(); $('#inp-import').click(); });
+  $('#btn-hq-shoot').addEventListener('click', (e) => { e.stopPropagation(); $('#inp-photo').click(); });
+  $('#inp-photo').addEventListener('change', async (e) => { const f = e.target.files?.[0]; e.target.value = ''; await captureHq(f); });
+  $('#btn-doc-mode').addEventListener('click', (e) => { e.stopPropagation(); settings.docLive = !settings.docLive; saveSettings(); applyCamMode(); toast(settings.docLive ? '連続で撮ります（速いかわりに、細かい字は読みにくいことがあります）' : '高画質で撮ります（スマホのカメラが開きます）', 3000); });
   $('#btn-import-big').addEventListener('click', (e) => { e.stopPropagation(); $('#inp-import').click(); });
   // パソコンでは、撮影画面にファイルをドラッグして取り込める
   let dragDepth = 0;

@@ -275,3 +275,11 @@ input[type=checkbox], input[type=radio] { accent-color: var(--ai); }
 .cam-error .small { font-size: 13px; opacity: .85; margin: 0; }
 .drop-zone { position: absolute; inset: 0; z-index: 6; background: rgba(30,74,115,.55); display: flex; align-items: center; justify-content: center; pointer-events: none; }
 .drop-zone div { border: 3px dashed #fff; border-radius: 16px; padding: 40px 60px; color: #fff; font-size: 22px; font-weight: 700; }
+
+/* 高画質で撮る（書類・通帳・カード明細） */
+.hq-panel { position: absolute; left: 16px; right: 16px; top: 36%; transform: translateY(-50%); z-index: 3; text-align: center; color: #fff; background: rgba(0,0,0,.55); border-radius: 14px; padding: 20px 18px; }
+.hq-panel p { margin: 0 0 14px; }
+.hq-panel .small { font-size: 13px; opacity: .85; margin: 14px 0 0; }
+.hq-panel .btn.big { width: auto; display: inline-block; padding: 16px 40px; font-size: 18px; margin: 0; }
+#screen-camera.hq #btn-shutter, #screen-camera.hq #btn-auto, #screen-camera.hq #tap-hint, #screen-camera.hq #guide, #screen-camera.hq #overlay, #screen-camera.hq #video, #screen-camera.hq #auto-status { visibility: hidden; }
+#btn-doc-mode[aria-pressed="true"] { background: var(--ai); border-color: var(--ai); }
