@@ -246,19 +246,22 @@ function matchClients(q) {
 const lastKey = () => `magonote.receipt-scanner.last.${isRelayMode() ? relayUrl() : 'local'}`;
 function lastClientId() { try { return localStorage.getItem(lastKey()); } catch { return null; } }
 function setLastClient(id) { try { localStorage.setItem(lastKey(), id); } catch { /* 覚えられなくても続ける */ } }
-function clientCard(c, n) {
+function clientCard(c, n, onPick) {
   const b = el('button', {},
     el('div', { className: 'c-main' }, el('div', { className: 'c-title', textContent: `${c.code}　${c.name}` }), el('div', { className: 'c-sub', textContent: destText(c) })),
     ...(c.linkShared ? [el('span', { className: 'badge warn', textContent: '⚠ リンク共有' })] : []),
     ...(n ? [el('span', { className: 'badge', textContent: `未保存 ${n}` })] : []),
     el('span', { className: 'chev', textContent: '›' }));
   applyClientColor(b, c);
-  b.addEventListener('click', () => chooseClient(c.id));
+  b.addEventListener('click', () => (onPick || chooseClient)(c.id));
   return el('li', {}, b);
 }
 // ================================================================ 事業者を選択（一覧・検索）
 let pickMeta = [];
+let pickMode = 'shoot'; // shoot＝撮影へ進む／edit＝設定で編集する
+function openPick(mode) { pickMode = mode; show('pick'); }
 async function renderPick() {
+  $('#pick-title').textContent = pickMode === 'edit' ? '編集する事業者を選択' : '事業者を選択';
   pickMeta = await allPhotosMeta();
   const q = $('#inp-pick-q'); q.value = '';
   renderPickList();
@@ -268,7 +271,8 @@ function renderPickList() {
   const q = $('#inp-pick-q').value.trim();
   const list = matchClients(q);
   $('#pick-count').textContent = q ? `${list.length}件 見つかりました（全${settings.clients.length}社）` : `全${settings.clients.length}社（コード順）`;
-  $('#pick-list').replaceChildren(...list.map((c) => clientCard(c, pickMeta.filter((p) => p.clientId === c.id && p.ym === ym).length)));
+  const edit = pickMode === 'edit';
+  $('#pick-list').replaceChildren(...list.map((c) => clientCard(c, edit ? 0 : pickMeta.filter((p) => p.clientId === c.id && p.ym === ym).length, edit ? openClient : null)));
   if (q && !list.length) $('#pick-list').append(el('li', { className: 'muted', textContent: '当てはまる事業者がありません。' }));
 }
 const linkWarned = new Set();
@@ -1519,14 +1523,10 @@ async function startSave() {
 function renderSettings() {
   $('#btn-add-client').classList.toggle('hidden', isRelayMode() && !settings.account?.staff);
   $('#add-client-note').classList.toggle('hidden', !(isRelayMode() && !settings.account?.staff));
-  const cq = $('#inp-client-q'); cq.classList.toggle('hidden', settings.clients.length <= 8);
-  $('#client-list').replaceChildren(...matchClients(settings.clients.length > 8 ? cq.value : '').map((c) => {
-    const info = el('div', {}, el('span', { textContent: `${c.code} ${c.name}` }), el('small', { textContent: `${destText(c)}／分類 ${leaves(c).length}件` }));
-    info.style.borderLeft = `6px solid ${c.color}`; info.style.paddingLeft = '8px';
-    const b = el('button', { className: 'btn', textContent: '編集' });
-    b.addEventListener('click', () => openClient(c.id));
-    return el('li', {}, info, b);
-  }));
+  const nc = settings.clients.length;
+  $('#settings-client-empty').classList.toggle('hidden', nc > 0);
+  $('#btn-edit-client').classList.toggle('hidden', nc === 0);
+  $('#btn-edit-client').textContent = `事業者を選択して編集（${nc}社）`;
   $('#sel-maxedge').value = String(settings.maxEdge);
   $('#sel-quality').value = String(settings.quality);
   $('#io-section').classList.toggle('hidden', isRelayMode());
@@ -1775,11 +1775,11 @@ function bind() {
   $('#btn-viewer-close').addEventListener('click', closeViewer);
   $('#btn-history').addEventListener('click', () => show('history'));
   $('#btn-history-back').addEventListener('click', () => show('home'));
-  $('#btn-pick-client').addEventListener('click', () => show('pick'));
-  $('#btn-pick-back').addEventListener('click', () => show('home'));
+  $('#btn-pick-client').addEventListener('click', () => openPick('shoot'));
+  $('#btn-pick-back').addEventListener('click', () => show(pickMode === 'edit' ? 'settings' : 'home'));
+  $('#btn-edit-client').addEventListener('click', () => openPick('edit'));
   $('#inp-pick-q').addEventListener('input', renderPickList);
-  $('#inp-pick-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); const m = matchClients(e.target.value); if (m.length === 1) chooseClient(m[0].id); else e.target.blur(); } });
-  $('#inp-client-q').addEventListener('input', renderSettings);
+  $('#inp-pick-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); const m = matchClients(e.target.value); if (m.length === 1) (pickMode === 'edit' ? openClient : chooseClient)(m[0].id); else e.target.blur(); } });
   $('#btn-prog-history').addEventListener('click', () => show('history'));
   $('#btn-viewer-adjust').addEventListener('click', openAdjust);
   $('#btn-adj-cancel').addEventListener('click', closeAdjust);
