@@ -1552,6 +1552,12 @@ function copyTreeFrom(id) {
   editing.tree = cloneTree(src.tree); renderTree(); $('#sel-copy-tree').value = '';
   toast(`${src.code} の分類をコピーしました`);
 }
+// 事業者コードを変えるときの確認（保存済みの画像の名前は古いコードのまま。付け直しは仕訳の段階で行う）
+function confirmCodeChange(code) {
+  const old = editing && !editing.isNew ? clientById(editing.id)?.code : '';
+  if (!old || old === code) return true;
+  return confirm(`事業者コードを ${old} から ${code} に変えます。\n\n・これから保存する画像は ${code}_年月_番号.jpg になります\n・保存済みの画像は ${old} のままの名前で残ります（消えたり移動したりはしません）\n・通し番号は今までの続きから数えます\n・アプリ用のフォルダの名前も mgnt_tbox_${code}_… に変わります\n\nよろしいですか？`);
+}
 async function saveClient() {
   const code = $('#inp-code').value.trim().toUpperCase();
   const name = $('#inp-name').value.trim();
@@ -1559,6 +1565,7 @@ async function saveClient() {
   if (!name) { toast('事業者名を入れてください'); return; }
   if (settings.clients.some((c) => c.code === code && c.id !== editing.id)) { toast('同じ事業者コードがすでにあります'); return; }
   if (isRelayMode()) { saveRelayClient(code, name); return; }
+  if (!confirmCodeChange(code)) return;
   const t = editing.dest.type;
   if (t === 'gdrive' && !editing.dest.folderId) { toast('Googleドライブのフォルダを選んでください'); return; }
   if (t === 'local' && !editingHandle && !(await getHandle(editing.id))) { toast('PCのフォルダを選んでください'); return; }
@@ -1580,6 +1587,7 @@ function saveRelayClient(code, name) {
   const url = $('#inp-folder-url').value.trim();
   if (editing.isNew && !url) { toast('事業者フォルダのURLを貼り付けてください'); return; }
   const tp = relayToken(); // ログイン画面が出る場合があるので先に呼ぶ
+  if (!confirmCodeChange(code)) { tp.catch(() => {}); return; }
   const payload = { code, name, color: editing.color, tree: editing.tree };
   const btn = $('#btn-client-save'); btn.disabled = true;
   const isNew = editing.isNew; const id = editing.id; const base = editing.updatedAt || 0;
