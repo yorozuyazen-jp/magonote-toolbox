@@ -23,6 +23,29 @@ const CONFIG = {
 // ---- ここから下は書き換えない ----
 const TOOL_FOLDER = 'レシートスキャナー';
 const SETTINGS_FILE = '設定.json';
+// レシートスキャナーフォルダの中の決まった構成
+const SETTINGS_DIR = '設定ファイル（削除NG）'; // 設定.json・番号.json・説明書
+const TRIAL_DIR = 'お試しスキャン';           // 分類を選ばずに撮ったもの（分類が未定のものの一時置き場）
+const DATA_DIR = 'スキャンデータ';            // 分類 › 年月 の順に保存
+const NO_MONTH = '月指定なし';                // 対象月を選ばずに撮ったもの（あとで月ごとに分ける）
+const README_FILE = 'はじめにお読みください.txt';
+const README_TEXT = [
+  'このフォルダは、レシートスキャナー（孫の手ツールボックス）が使っています。',
+  '',
+  '■ フォルダの役割',
+  '・設定ファイル（削除NG）：事業者コード・名前・分類（設定.json）と、ファイル名の通し番号（番号.json）が入っています。消したり名前を変えたりしないでください。',
+  '・お試しスキャン：分類を選ばずに撮った画像が入ります。分類が決まっていないものの一時置き場としても使えます。',
+  '・スキャンデータ：アプリで作った分類ごとに、「分類 › 年月」の順で画像が入ります。対象月を選ばずに撮ったものは「月指定なし」に入ります。',
+  '・取り消し：アプリで取り消した画像が入ります（取り消したときだけできます）。',
+  '',
+  '■ ファイル名',
+  '「事業者コード_対象月_通し番号.jpg」（例：T001_202612_0115.jpg）。対象月は撮るときに選んだ「何月分か」で、通し番号は事業者ごと・対象月ごとに数えます。月指定なしは T001_202600_0001.jpg のように、撮影した年＋00 になります。',
+  '撮影者と撮影日時は、画像の「説明」欄に記録しています。',
+  '',
+  '■ お願い',
+  '・分類のフォルダは、アプリの設定から作ってください（ドライブで作ったフォルダは、アプリの分類には出てきません）。',
+  '・画像の整理（移動・削除）は自由にしてかまいませんが、「設定ファイル（削除NG）」の中身は触らないでください。',
+].join('\n');
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 // 以前の方式の事業者フォルダの名前（「孫の手ツールボックス（A社）」）。これは今もそのまま使える
 const WORKSPACE_NAME = /^孫の手ツールボックス\s*[（(].+[）)]\s*$/;
@@ -42,7 +65,7 @@ function doGet() {
   checkOwner_();
   const o = office_();
   // 設置したアカウントも返す（アプリの確認画面に出し、偽の提出先と見分けられるようにする）
-  return out_({ ok: true, app: 'magonote-relay', tool: 'receipt-scanner', version: 5, office: o.name, configured: Boolean(o.name), owner: ownerEmail_(), issues: setupIssues_() });
+  return out_({ ok: true, app: 'magonote-relay', tool: 'receipt-scanner', version: 8, office: o.name, configured: Boolean(o.name), owner: ownerEmail_(), issues: setupIssues_() });
 }
 
 function doPost(e) {
@@ -251,8 +274,50 @@ function getFolder_(id) {
 }
 function toolFolder_(root, create) {
   const it = root.getFoldersByName(TOOL_FOLDER);
+  const tool = it.hasNext() ? it.next() : (create ? root.createFolder(TOOL_FOLDER) : null);
+  if (tool && create) ensureLayout_(tool);
+  return tool;
+}
+function childFolder_(parent, name, create) {
+  const it = parent.getFoldersByName(name);
   if (it.hasNext()) return it.next();
-  return create ? root.createFolder(TOOL_FOLDER) : null;
+  return create ? parent.createFolder(name) : null;
+}
+function folderPath_(parent, segs) {
+  let f = parent;
+  segs.forEach(function (s) { f = childFolder_(f, s, true); });
+  return f;
+}
+// 決まった構成にそろえる。以前の構成（レシートスキャナー直下に 設定.json と「2026-12/未処理/分類…」）は、消さずに新しい場所へ移す
+function ensureLayout_(tool) {
+  const props = PropertiesService.getScriptProperties();
+  const key = 'layout:' + tool.getId();
+  if (props.getProperty(key) === '2') return;
+  const sdir = childFolder_(tool, SETTINGS_DIR, true);
+  const trial = childFolder_(tool, TRIAL_DIR, true);
+  const data = childFolder_(tool, DATA_DIR, true);
+  [SETTINGS_FILE, SERIAL_FILE].forEach(function (n) { const it = tool.getFilesByName(n); while (it.hasNext()) it.next().moveTo(sdir); });
+  const olds = []; const fs = tool.getFolders();
+  while (fs.hasNext()) { const f = fs.next(); if (/^\d{4}-\d{2}$/.test(f.getName())) olds.push(f); }
+  olds.forEach(function (m) { moveOld_(m, m.getName(), [], trial, data); });
+  if (!sdir.getFilesByName(README_FILE).hasNext()) sdir.createFile(README_FILE, README_TEXT, 'text/plain');
+  props.setProperty(key, '2');
+}
+function moveOld_(folder, ym, segs, trial, data) {
+  const status = segs[0]; const cats = segs.slice(1);
+  const done = status === '処理済' ? ['処理済'] : [];
+  let dest = null; let moved = 0;
+  const files = folder.getFiles();
+  while (files.hasNext()) {
+    const f = files.next();
+    if (!dest) dest = cats.length ? folderPath_(data, cats.concat([ym], done)) : folderPath_(trial, done);
+    f.moveTo(dest); moved += 1;
+  }
+  const subs = []; const it = folder.getFolders();
+  while (it.hasNext()) subs.push(it.next());
+  subs.forEach(function (d) { moveOld_(d, ym, segs.concat([d.getName()]), trial, data); });
+  // 空になった古いフォルダはごみ箱へ（30日間は戻せる）
+  if (!folder.getFiles().hasNext() && !folder.getFolders().hasNext()) folder.setTrashed(true);
 }
 function openWorkspace_(id, user, needEdit) {
   if (registry_().indexOf(id) < 0) fail_('登録されていない事業者です', 'not-found');
@@ -373,16 +438,37 @@ function unregister_(req, user) {
 function defaultSettings_(root) {
   return { app: 'magonote-receipt-scanner', kind: 'workspace', version: 1, code: '', name: root ? root.getName().replace(/^孫の手ツールボックス[（(]?|[）)]$/g, '') : '', color: '', tree: [], updatedAt: 0 };
 }
+// 設定は「設定ファイル（削除NG）/設定.json」。提出先の側にも控えを持ち、ファイルが消されていたら控えから戻す
 function readSettings_(tool) {
-  const it = tool.getFilesByName(SETTINGS_FILE);
-  if (!it.hasNext()) return defaultSettings_(null);
-  try { return cleanSettings_(JSON.parse(it.next().getBlob().getDataAsString('UTF-8'))); } catch (e) { return defaultSettings_(null); }
+  const sdir = childFolder_(tool, SETTINGS_DIR, false);
+  const it = sdir ? sdir.getFilesByName(SETTINGS_FILE) : tool.getFilesByName(SETTINGS_FILE);
+  if (it.hasNext()) {
+    try {
+      const s = cleanSettings_(JSON.parse(it.next().getBlob().getDataAsString('UTF-8')));
+      backupSettings_(tool, s); // 控えがまだなければ作っておく
+      return s;
+    } catch (e) { /* 壊れていたら控えを使う */ }
+  }
+  const bk = PropertiesService.getScriptProperties().getProperty('bk:' + tool.getId());
+  if (bk) {
+    try { const s = cleanSettings_(JSON.parse(bk)); writeSettings_(tool, s); return s; } catch (e) { /* 控えも使えない */ }
+  }
+  return defaultSettings_(null);
 }
 function writeSettings_(tool, s) {
   const text = JSON.stringify(s, null, 2);
-  const it = tool.getFilesByName(SETTINGS_FILE);
+  const sdir = childFolder_(tool, SETTINGS_DIR, true);
+  if (!sdir.getFilesByName(README_FILE).hasNext()) sdir.createFile(README_FILE, README_TEXT, 'text/plain');
+  const it = sdir.getFilesByName(SETTINGS_FILE);
   if (it.hasNext()) it.next().setContent(text);
-  else tool.createFile(SETTINGS_FILE, text, 'application/json');
+  else sdir.createFile(SETTINGS_FILE, text, 'application/json');
+  backupSettings_(tool, s);
+}
+function backupSettings_(tool, s) {
+  const compact = JSON.stringify(s);
+  if (compact.length >= 8500) return; // 大きすぎる設定は控えない
+  const p = PropertiesService.getScriptProperties(); const key = 'bk:' + tool.getId();
+  if (p.getProperty(key) !== compact) p.setProperty(key, compact);
 }
 function cleanName_(s, max) {
   return String(s == null ? '' : s).replace(/[\\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+/, '_').trim().slice(0, max);
@@ -426,8 +512,13 @@ function saveSettings_(req, user) {
 // 保存先：事業者フォルダ / レシートスキャナー / 年月 / 未処理 / 分類… / ファイル
 function upload_(req, user) {
   const ws = openWorkspace_(req.ws, user);
-  if (!/^\d{4}-\d{2}$/.test(String(req.ym))) fail_('年月の形式が正しくありません', 'bad-request');
-  const segs = [req.ym, '未処理'].concat((Array.isArray(req.path) ? req.path : []).slice(0, 12).map(function (s) { return cleanName_(s, 60) || '_'; }));
+  // 対象月：'2026-11' の形、または 'none'（月指定なし）
+  const noMonth = String(req.ym) === 'none';
+  if (!noMonth && !/^\d{4}-\d{2}$/.test(String(req.ym))) fail_('年月の形式が正しくありません', 'bad-request');
+  const ymFolder = noMonth ? NO_MONTH : String(req.ym);
+  // 分類なし → お試しスキャン／分類あり → スキャンデータ › 分類… › 年月
+  const cats = (Array.isArray(req.path) ? req.path : []).slice(0, 12).map(function (s) { return cleanName_(s, 60) || '_'; });
+  const segs = cats.length ? [DATA_DIR].concat(cats, [ymFolder]) : [TRIAL_DIR];
   let name = cleanName_(req.name, 120);
   if (!/\.jpe?g$/i.test(name)) name += '.jpg';
   const bytes = Utilities.base64Decode(String(req.data || ''));
@@ -449,7 +540,14 @@ function upload_(req, user) {
       const it = folder.getFoldersByName(s);
       folder = it.hasNext() ? it.next() : folder.createFolder(s);
     });
-    if (!req.keepName) {
+    if (req.serial && !req.keepName) {
+      // 事業者ごと・月ごとの通し番号で名前を付ける（例：T001_202612_0115.jpg）
+      const code = safeCode_(readSettings_(ws.tool).code || req.code);
+      // 月指定なしは「撮影した年＋00」（例：202600）。通し番号もその年ごとに数える
+      const year = String(new Date((req.takenAt ? Number(req.takenAt) : Date.now()) + 9 * 3600 * 1000).getUTCFullYear()); // 日本時間の年
+      const ymc = noMonth ? year + '00' : String(req.ym).replace('-', '');
+      do { name = code + '_' + ymc + '_' + String(nextSerial_(ws.tool, ymc)).padStart(4, '0') + '.jpg'; } while (folder.getFilesByName(name).hasNext());
+    } else if (!req.keepName) {
       while (folder.getFilesByName(name).hasNext()) name = bumpSeq_(name);
     }
     const file = folder.createFile(Utilities.newBlob(bytes, req.mime || 'image/jpeg', name));
@@ -459,6 +557,37 @@ function upload_(req, user) {
     if (dupKey) cache_().put(dupKey, JSON.stringify(result), 21600);
     return result;
   });
+}
+
+// ================================================================ 通し番号（事業者ごと・撮影した月ごと）
+// 番号は事業者フォルダの「番号.json」に月ごとに覚えておく（例：{"202612": 118}）。取り消した番号は使い回さない
+const SERIAL_FILE = '番号.json';
+function safeCode_(c) { return String(c || 'NOCODE').replace(/[^\w-]/g, '').slice(0, 20) || 'NOCODE'; }
+function nextSerial_(tool, ymc) {
+  const sdir = childFolder_(tool, SETTINGS_DIR, true);
+  const it = sdir.getFilesByName(SERIAL_FILE);
+  const file = it.hasNext() ? it.next() : null;
+  let data = {};
+  if (file) { try { data = JSON.parse(file.getBlob().getDataAsString('UTF-8')) || {}; } catch (e) { data = {}; } }
+  // 番号の記録がない月（初めての月、または番号.jsonが消された）は、すでにある画像から一番大きい番号を探す
+  if (!data[ymc]) data[ymc] = maxSerialIn_(tool, ymc);
+  data[ymc] = Number(data[ymc] || 0) + 1;
+  const text = JSON.stringify(data, null, 1);
+  if (file) file.setContent(text); else sdir.createFile(SERIAL_FILE, text, 'application/json');
+  return data[ymc];
+}
+function maxSerialIn_(tool, ymc) {
+  const re = new RegExp('_' + ymc + '_(\\d{4,})(?:_元画像)?\\.jpe?g$', 'i');
+  let max = 0;
+  const walk = function (folder, depth) {
+    const fs = folder.getFiles();
+    while (fs.hasNext()) { const m = fs.next().getName().match(re); if (m) max = Math.max(max, Number(m[1])); }
+    if (depth > 14) return;
+    const ds = folder.getFolders();
+    while (ds.hasNext()) walk(ds.next(), depth + 1);
+  };
+  [TRIAL_DIR, DATA_DIR, CANCEL_FOLDER].forEach(function (n) { const it = tool.getFoldersByName(n); if (it.hasNext()) walk(it.next(), 0); });
+  return max;
 }
 
 // ================================================================ 取り消し（送ってから24時間以内）

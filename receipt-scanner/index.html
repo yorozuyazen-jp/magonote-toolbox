@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#1f3d36">
+<meta name="theme-color" content="#1b1b1b">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="referrer" content="strict-origin-when-cross-origin">
@@ -46,8 +46,9 @@
   <header class="bar"><span></span><h1>事業者を選ぶ</h1><button id="btn-open-settings" class="icon-btn" aria-label="設定">⚙</button></header>
   <div id="account-bar" class="account-bar"></div>
   <main class="pad">
-    <label class="field">対象年月
-      <input type="month" id="inp-ym">
+    <label class="field ym-field">対象月（このレシートは何月分？）
+      <select id="inp-ym"></select>
+      <span class="muted small">月初に前月分を撮るときは前月を選んでください。いろいろな月のものをまとめて撮るときは「月指定なし」。</span>
     </label>
     <div id="home-empty" class="card hidden">
       <p id="home-empty-text">まず事業者を登録してください。</p>
@@ -76,6 +77,7 @@
     <span></span>
   </header>
   <main class="pad">
+    <label class="ym-inline">対象月 <select id="dest-ym"></select></label>
     <nav id="crumbs" class="crumbs" aria-label="階層"></nav>
     <p id="dest-guide" class="muted small">保存先を選んでください</p>
     <ul id="node-list" class="cards"></ul>
@@ -151,6 +153,9 @@
 </div>
 <div id="viewer" class="viewer hidden">
   <img id="viewer-img" alt="">
+  <label class="viewer-move">対象月を付け替える
+    <select id="sel-move-ym"></select>
+  </label>
   <label class="viewer-move">分類・事業者を付け替える
     <select id="sel-move"></select>
   </label>

@@ -15,6 +15,26 @@ const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag)
 function uid() { return crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2); }
 function pad(n, w = 2) { return String(n).padStart(w, '0'); }
 function currentYm() { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; }
+// 対象月。'none' は「月指定なし」（いろいろな月のレシートをまとめて撮り、あとで分ける）
+const NO_MONTH = 'none';
+const NO_MONTH_LABEL = '月指定なし';
+function ymLabel(v) { return v === NO_MONTH ? NO_MONTH_LABEL : `${Number(v.slice(0, 4))}年${Number(v.slice(5))}月`; }
+function ymText(v) { return v === NO_MONTH ? NO_MONTH_LABEL : `${ymLabel(v)}分`; }
+function ymFolder(v) { return v === NO_MONTH ? NO_MONTH_LABEL : v; }
+// 選べる対象月：今月から24か月前まで＋月指定なし
+function ymChoices() {
+  const out = []; const d = new Date(); d.setDate(1);
+  for (let i = 0; i < 24; i++) { out.push(`${d.getFullYear()}-${pad(d.getMonth() + 1)}`); d.setMonth(d.getMonth() - 1); }
+  return out;
+}
+function fillYmSelect(sel, value) {
+  const cur = currentYm();
+  const opts = ymChoices().map((v) => el('option', { value: v, textContent: v === cur ? `${ymLabel(v)}（今月）` : ymLabel(v) }));
+  if (value !== NO_MONTH && !ymChoices().includes(value)) opts.push(el('option', { value, textContent: ymLabel(value) }));
+  opts.push(el('option', { value: NO_MONTH, textContent: `${NO_MONTH_LABEL}（あとで月ごとに分ける）` }));
+  sel.replaceChildren(...opts); sel.value = value;
+}
+function setYm(v) { ym = v; document.body.classList.toggle('ym-other', ym !== currentYm()); }
 function stamp(ms) {
   const d = new Date(ms);
   return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
@@ -26,6 +46,18 @@ const origName = (name) => name.replace(/\.jpg$/, '_元画像.jpg');
 // 1枚の写真から保存するファイル（切り出した画像＋設定により元画像）
 const filesOf = (p, name) => (p.original ? [[name, p.blob], [origName(name), p.original]] : [[name, p.blob]]);
 function fileNameFor(photo, code, seq, extra = '') { return `${stamp(photo.takenAt)}_${safeCode(code)}${extra ? `_${extra}` : ''}_${pad(seq, 3)}.jpg`; }
+// 事業者ごと・撮影した月ごとの通し番号の名前（例：T001_202612_0115.jpg）
+// ファイル名の年月の部分：対象月なら 202611、月指定なしなら「撮影した年＋00」（202600）
+function ymKey(ym, p) { return ym === NO_MONTH ? `${new Date(p?.takenAt || Date.now()).getFullYear()}00` : String(ym).replace('-', ''); }
+function serialName(code, key, n, extra = '') { return `${safeCode(code)}_${key}_${pad(n, 4)}${extra ? `_${extra}` : ''}.jpg`; }
+// ログインせずに使うとき（端末から直接保存）の通し番号は、この端末で数える
+function nextLocalSerial(clientId, ym) {
+  settings.serials = settings.serials || {};
+  const k = `${clientId}:${ym}`;
+  settings.serials[k] = (settings.serials[k] || 0) + 1;
+  persist();
+  return settings.serials[k];
+}
 
 let toastTimer = null;
 function toast(msg, ms = 3000) {
@@ -36,7 +68,8 @@ function toast(msg, ms = 3000) {
 // ================================================================ 設定（端末内）
 // 孫の手ツールボックスの各ツールは同じサイト（github.io）の保存領域を共有するので、名前の頭にツール名を付けて分ける
 const SETTINGS_KEY = 'magonote.receipt-scanner.settings.v1';
-const COLORS = ['#2f7d6a', '#2b5fa8', '#b3382c', '#c06a00', '#6b4fa0', '#1f8a9c', '#a8326e', '#5b6b2a', '#4a4a4a', '#8a5a2b'];
+// 事業者の色（取り違え防止用）。落ち着いた伝統色から：藍・弁柄・若竹・山吹茶・江戸紫・錆浅葱・蘇芳・鼠・焦茶・墨
+const COLORS = ['#1e4a73', '#8e3a2e', '#3b7a57', '#9a6a12', '#5f4b8b', '#3f7680', '#8f2e4b', '#5a5a5a', '#6e4a2c', '#2b2b2b'];
 const DEFAULTS = { clients: [], maxEdge: 2400, quality: 0.85, autoShutter: false, autoCrop: true, multiCrop: true, autoRotate: true, sideRotate: 270, keepOriginal: false };
 function normalizeClient(c, i) {
   return {
@@ -88,13 +121,13 @@ function findPath(nodes, id, trail = []) {
   }
   return null;
 }
-// 写真や選択の nodeId → フォルダ名の配列。分類なし（null）は []、消えた分類は ['分類なし']
+// 写真や選択の nodeId → フォルダ名の配列。分類なし（null）と、あとから消された分類は []（お試しスキャンへ）
 function pathNames(client, nodeId) {
   if (!nodeId) return [];
   const p = findPath(client.tree, nodeId);
-  return p ? p.map((n) => n.name) : ['分類なし'];
+  return p ? p.map((n) => n.name) : [];
 }
-function pathLabel(client, nodeId) { const p = pathNames(client, nodeId); return p.length ? p.join(' › ') : '（分類なし）'; }
+function pathLabel(client, nodeId) { const p = pathNames(client, nodeId); return p.length ? p.join(' › ') : 'お試しスキャン'; }
 function leaves(client) {
   const out = [];
   const walk = (nodes) => nodes.forEach((n) => (n.children?.length ? walk(n.children) : out.push(n)));
@@ -183,7 +216,7 @@ async function renderHome() {
   $('#home-empty-text').textContent = isRelayMode()
     ? 'あなたが使える事業者がまだありません。事業者フォルダのURLを登録するか、事務所や事業者からフォルダを共有してもらってから「一覧を更新」を押してください。'
     : 'まず事業者を登録してください。';
-  $('#inp-ym').value = ym;
+  fillYmSelect($('#inp-ym'), ym);
   const meta = await allPhotosMeta();
   $('#client-cards').replaceChildren(...settings.clients.map((c) => {
     const n = meta.filter((p) => p.clientId === c.id && p.ym === ym).length;
@@ -222,11 +255,24 @@ async function renderDest() {
   const meta = (await allPhotosMeta()).filter((p) => p.clientId === c.id && p.ym === ym);
   applyClientColor($('#dest-bar'), c);
   $('#dest-client').textContent = `${c.code}　${c.name}`;
-  $('#dest-path').textContent = trail.length ? trail.map((n) => n.name).join(' › ') : `${ym}　保存先を選ぶ`;
+  $('#dest-path').textContent = trail.length ? trail.map((n) => n.name).join(' › ') : `${ymText(ym)}　保存先を選ぶ`;
+  fillYmSelect($('#dest-ym'), ym);
   $('#dest-guide').textContent = trail.length ? `「${trail[trail.length - 1].name}」の中から選んでください` : '保存先を選んでください';
   renderCrumbs(c, trail);
   $('#dest-count').textContent = meta.length;
-  $('#node-list').replaceChildren(...nodes.map((n) => {
+  // いちばん上の階層には、分類を選ばずに撮る「お試しスキャン」を出す
+  const trial = [];
+  if (!trail.length) {
+    const count = meta.filter((p) => !p.nodeId).length;
+    const b = el('button', { className: 'trial' },
+      el('div', { className: 'c-main' }, el('div', { className: 'c-title', textContent: 'お試しスキャン（分類未定）' }),
+        el('div', { className: 'c-sub', textContent: '分類を選ばずに撮る。分類が決まっていないものの一時置き場' })),
+      ...(count ? [el('span', { className: 'badge', textContent: `未保存 ${count}` })] : []),
+      el('span', { className: 'chev', textContent: '📷' }));
+    b.addEventListener('click', () => { if (destBusy) return; sel.nodeId = null; show('camera'); });
+    trial.push(el('li', {}, b));
+  }
+  $('#node-list').replaceChildren(...trial, ...nodes.map((n) => {
     const ids = new Set(subtreeIds(n));
     const count = meta.filter((p) => ids.has(p.nodeId)).length;
     const hasKids = n.children?.length > 0;
@@ -283,14 +329,14 @@ function renderCamBanner() {
   const c = selClient();
   applyClientColor($('#screen-camera'), c);
   $('#cam-client').textContent = c ? `${c.code}　${c.name}` : '';
-  $('#cam-path').textContent = c ? `${pathLabel(c, sel.nodeId)}　/　${ym}` : '';
+  $('#cam-path').textContent = c ? `${pathLabel(c, sel.nodeId)}　/　${ymText(ym)}` : '';
 }
 function showSplash() {
   const c = selClient();
   const s = $('#splash');
   $('#splash-client').textContent = `${c.code}　${c.name}`;
   $('#splash-path').textContent = pathLabel(c, sel.nodeId);
-  $('#splash-ym').textContent = `${ym.replace('-', '年')}月分`;
+  $('#splash-ym').textContent = ymText(ym);
   s.classList.remove('hidden', 'fade');
   clearTimeout(splashTimer);
   splashTimer = setTimeout(() => { s.classList.add('fade'); splashTimer = setTimeout(() => s.classList.add('hidden'), 400); }, 1600);
@@ -529,11 +575,11 @@ function drawOverlay(qs, state, progress) {
   if (!qs || !qs.length || !v.videoWidth) return;
   const s = Math.max(cw / v.videoWidth, ch / v.videoHeight);
   const dx = (cw - v.videoWidth * s) / 2; const dy = (ch - v.videoHeight * s) / 2;
-  const color = { steady: '#f2c744', shot: '#4cd07d', same: 'rgba(255,255,255,.55)', moving: '#ffffff' }[state] || '#ffffff';
+  const color = { steady: '#9fc0e3', shot: '#ffffff', same: 'rgba(255,255,255,.55)', moving: '#ffffff' }[state] || '#ffffff';
   qs.forEach((q, n) => {
     const pts = q.map((p) => [(p[0] / liveK) * s + dx, (p[1] / liveK) * s + dy]);
     x.beginPath(); pts.forEach((p, i) => (i ? x.lineTo(p[0], p[1]) : x.moveTo(p[0], p[1]))); x.closePath();
-    x.fillStyle = state === 'steady' ? `rgba(242,199,68,${0.12 + 0.25 * (progress || 0)})` : state === 'shot' ? 'rgba(76,208,125,.25)' : 'rgba(255,255,255,.08)';
+    x.fillStyle = state === 'steady' ? `rgba(159,192,227,${0.14 + 0.28 * (progress || 0)})` : state === 'shot' ? 'rgba(255,255,255,.3)' : 'rgba(255,255,255,.08)';
     x.fill();
     x.lineWidth = 4; x.lineJoin = 'round'; x.strokeStyle = color; x.setLineDash(state === 'same' ? [10, 8] : []); x.stroke();
     if (qs.length > 1) { // 保存される順番を表示
@@ -571,7 +617,7 @@ async function renderReview() {
   if (!c) { show('home'); return; }
   applyClientColor($('#review-bar'), c);
   $('#review-client').textContent = `${c.code}　${c.name}`;
-  $('#review-sub').textContent = `${ym}　→ ${destText(c)}`;
+  $('#review-sub').textContent = `${ymText(ym)}　→ ${destText(c)}`;
   reviewUrls.forEach((u) => URL.revokeObjectURL(u)); reviewUrls = [];
   const photos = await listPhotos(c.id, ym);
   $('#review-empty').classList.toggle('hidden', photos.length > 0);
@@ -608,13 +654,14 @@ function openViewer(photo, url) {
   const s = $('#sel-move');
   s.replaceChildren(...settings.clients.map((c) => {
     const g = el('optgroup', { label: `${c.code} ${c.name}` });
-    const opts = c.tree.length ? leaves(c).map((n) => [n.id, pathLabel(c, n.id)]) : [[null, '（分類なし）']];
+    const opts = [[null, 'お試しスキャン（分類未定）'], ...leaves(c).map((n) => [n.id, pathLabel(c, n.id)])];
     opts.forEach(([id, label]) => g.append(el('option', { value: `${c.id}|${id || ''}`, textContent: `${c.code}：${label}` })));
     return g;
   }));
   const cur = `${photo.clientId}|${photo.nodeId || ''}`;
   if (![...s.options].some((o) => o.value === cur)) s.prepend(el('option', { value: cur, textContent: `（いまの分類：${pathLabel(selClient(), photo.nodeId)}）` }));
   s.value = cur;
+  fillYmSelect($('#sel-move-ym'), photo.ym);
   $('#viewer').classList.remove('hidden');
 }
 // 確認画面で90度ずつ回転（右回り）。上下逆さ・横向きに切り出されたとき用
@@ -698,11 +745,11 @@ function drawAdjust(mag) {
   x.save(); x.beginPath(); x.rect(0, 0, cv.width, cv.height); pts.forEach((p, i) => (i ? x.lineTo(...p) : x.moveTo(...p))); x.closePath();
   x.fillStyle = 'rgba(0,0,0,.5)'; x.fill('evenodd'); x.restore();
   x.beginPath(); pts.forEach((p, i) => (i ? x.lineTo(...p) : x.moveTo(...p))); x.closePath();
-  x.lineWidth = 3 * dpr; x.strokeStyle = '#f2c744'; x.stroke();
+  x.lineWidth = 3 * dpr; x.strokeStyle = '#9fc0e3'; x.stroke();
   pts.forEach((p, i) => {
     x.beginPath(); x.arc(p[0], p[1], 14 * dpr, 0, Math.PI * 2);
-    x.fillStyle = i === adj.drag ? 'rgba(242,199,68,.9)' : 'rgba(255,255,255,.85)'; x.fill();
-    x.lineWidth = 2 * dpr; x.strokeStyle = '#1f5e4a'; x.stroke();
+    x.fillStyle = i === adj.drag ? 'rgba(159,192,227,.95)' : 'rgba(255,255,255,.88)'; x.fill();
+    x.lineWidth = 2 * dpr; x.strokeStyle = '#1e4a73'; x.stroke();
   });
   // ドラッグ中は、指で隠れる所を拡大して上に出す
   if (adj.drag >= 0) {
@@ -713,7 +760,7 @@ function drawAdjust(mag) {
     x.drawImage(adj.img, q[0] - sz / 2, q[1] - sz / 2, sz, sz, cx - R, cy - R, 2 * R, 2 * R);
     x.restore();
     x.beginPath(); x.arc(cx, cy, R, 0, Math.PI * 2); x.lineWidth = 3 * dpr; x.strokeStyle = '#fff'; x.stroke();
-    x.beginPath(); x.moveTo(cx - 10 * dpr, cy); x.lineTo(cx + 10 * dpr, cy); x.moveTo(cx, cy - 10 * dpr); x.lineTo(cx, cy + 10 * dpr); x.strokeStyle = '#f2c744'; x.lineWidth = 2 * dpr; x.stroke();
+    x.beginPath(); x.moveTo(cx - 10 * dpr, cy); x.lineTo(cx + 10 * dpr, cy); x.moveTo(cx, cy - 10 * dpr); x.lineTo(cx, cy + 10 * dpr); x.strokeStyle = '#9fc0e3'; x.lineWidth = 2 * dpr; x.stroke();
   }
 }
 function adjPoint(e) {
@@ -756,6 +803,12 @@ async function applyAdjust() {
   } catch (e) { toast(`切り出し直せませんでした（${e.message}）`, 4000); } finally { btn.disabled = false; }
 }
 function closeViewer() { if (viewerUrl) { URL.revokeObjectURL(viewerUrl); viewerUrl = null; } viewerPhoto = null; $('#viewer').classList.add('hidden'); $('#viewer-img').removeAttribute('src'); }
+async function movePhotoYm(v) {
+  if (!viewerPhoto || v === viewerPhoto.ym) return;
+  viewerPhoto.ym = v; await putPhoto(viewerPhoto);
+  toast(`${ymText(v)}に移しました（確認画面の上の「対象月」を切り替えると見られます）`, 3500);
+  closeViewer(); renderReview();
+}
 async function movePhoto(value) {
   if (!viewerPhoto) return;
   const [clientId, nodeId] = value.split('|');
@@ -1179,23 +1232,21 @@ async function makeZip(entries) {
 
 // ================================================================ 保存先アダプタ
 // 保存先の中の構成：レシート / 年月 / 未処理 / 分類… / ファイル
-const baseSegs = (ym) => ['レシート', ym, '未処理'];
 const photoSegs = (c, p) => pathNames(c, p.nodeId).map(safeSeg);
+// 保存するフォルダ：分類なし → レシートスキャナー/お試しスキャン、分類あり → レシートスキャナー/スキャンデータ/分類…/年月（提出先と同じ構成）
+const destSegs = (c, p, ym) => { const cats = photoSegs(c, p); return cats.length ? ['レシートスキャナー', 'スキャンデータ', ...cats, ymFolder(ym)] : ['レシートスキャナー', 'お試しスキャン']; };
 const adapters = {
   gdrive: {
     async save(c, ym, photos, ui, prep) {
       if (!c.dest.folderId) throw new Error('Googleドライブのフォルダが選ばれていません（設定 → 事業者）');
       const token = prep;
-      const seqs = new Map();
       for (const p of photos) {
         try {
           let folder = c.dest.folderId;
-          for (const s of [...baseSegs(ym), ...photoSegs(c, p)]) folder = await ensureFolder(token, folder, s);
-          let seq = seqs.get(folder) || 1;
-          let name = fileNameFor(p, c.code, seq);
-          while (await findChild(token, folder, name)) { seq += 1; name = fileNameFor(p, c.code, seq); }
+          for (const s of destSegs(c, p, ym)) folder = await ensureFolder(token, folder, s);
+          let name = serialName(c.code, ymKey(ym, p), nextLocalSerial(c.id, ymKey(ym, p)));
+          while (await findChild(token, folder, name)) name = serialName(c.code, ymKey(ym, p), nextLocalSerial(c.id, ymKey(ym, p)));
           for (const [n, b] of filesOf(p, name)) await uploadFile(token, folder, n, b);
-          seqs.set(folder, seq + 1);
           await deletePhoto(p.id); ui.done(p);
         } catch (e) {
           if (e.expired) gTokens.delete(c.id);
@@ -1207,17 +1258,13 @@ const adapters = {
   local: {
     async save(c, ym, photos, ui, prep) {
       const root = prep;
-      const seqs = new Map();
       for (const p of photos) {
         try {
-          const segs = [...baseSegs(ym), ...photoSegs(c, p)];
+          const segs = destSegs(c, p, ym);
           const dir = await localDir(root, segs);
-          const key = segs.join('/');
-          let seq = seqs.get(key) || 1;
-          let name = fileNameFor(p, c.code, seq);
-          while (await localExists(dir, name)) { seq += 1; name = fileNameFor(p, c.code, seq); }
+          let name = serialName(c.code, ymKey(ym, p), nextLocalSerial(c.id, ymKey(ym, p)));
+          while (await localExists(dir, name)) name = serialName(c.code, ymKey(ym, p), nextLocalSerial(c.id, ymKey(ym, p)));
           for (const [n, b] of filesOf(p, name)) await localWrite(dir, n, b);
-          seqs.set(key, seq + 1);
           await deletePhoto(p.id); ui.done(p);
         } catch (e) {
           ui.fail(p, e); if (e.name === 'NotAllowedError' || e.name === 'NotFoundError') return;
@@ -1228,10 +1275,10 @@ const adapters = {
   share: {
     async save(c, ym, photos, ui) {
       // 共有シートではフォルダを作れないので、分類をファイル名に入れる
-      const files = photos.flatMap((p, i) => filesOf(p, fileNameFor(p, c.code, i + 1, photoSegs(c, p).join('-'))).map(([n, b]) => new File([b], n, { type: 'image/jpeg', lastModified: p.takenAt })));
+      const files = photos.flatMap((p) => filesOf(p, serialName(c.code, ymKey(ym, p), nextLocalSerial(c.id, ymKey(ym, p)), photoSegs(c, p).join('-'))).map(([n, b]) => new File([b], n, { type: 'image/jpeg', lastModified: p.takenAt })));
       if (!navigator.canShare || !navigator.canShare({ files })) throw new Error('この端末・ブラウザでは共有シートで画像を送れません。保存先を「端末に保存」にしてください');
       await ui.action(`${files.length}枚の画像を送る準備ができました。送り先のアプリ（ファイル、OneDrive、Dropboxなど）を選んでください。ファイル名に分類が入っています。`, '共有シートを開く');
-      try { await navigator.share({ files, title: `${c.name} レシート ${ym}` }); } catch (e) {
+      try { await navigator.share({ files, title: `${c.name} レシート ${ymLabel(ym)}` }); } catch (e) {
         if (e.name === 'AbortError') throw new Error('共有がキャンセルされました。画像は端末に残っています');
         throw e;
       }
@@ -1245,7 +1292,8 @@ const adapters = {
         try {
           const path = pathNames(c, p.nodeId); // フォルダ名の整え方は提出先が行う
           const wait = (n) => ui.note(`電波が不安定なため、送り直しています（${n}回目）…`);
-          const main = await relayCallRetry('upload', { ws: c.id, ym, path, name: fileNameFor(p, c.code, 1), mime: 'image/jpeg', takenAt: p.takenAt, pid: p.id, data: await blobToBase64(p.blob) }, token, wait);
+          // 名前の通し番号は提出先が付ける（serial）。古い提出先のときは、送った名前がそのまま使われる
+          const main = await relayCallRetry('upload', { ws: c.id, ym, path, name: fileNameFor(p, c.code, 1), serial: true, code: c.code, mime: 'image/jpeg', takenAt: p.takenAt, pid: p.id, data: await blobToBase64(p.blob) }, token, wait);
           let orig = null;
           if (p.original) orig = await relayCallRetry('upload', { ws: c.id, ym, path, name: origName(main.name), keepName: true, mime: 'image/jpeg', takenAt: p.takenAt, pid: `${p.id}:orig`, data: await blobToBase64(p.original) }, token, wait);
           // 送信履歴に残す（保存できたかの確認と、24時間以内の取り消し用）
@@ -1261,11 +1309,9 @@ const adapters = {
   },
   download: {
     async save(c, ym, photos, ui) {
-      const seqs = new Map();
       const entries = photos.map((p) => {
-        const dir = [`${safeCode(c.code)}_${safeSeg(c.name)}`, ...baseSegs(ym), ...photoSegs(c, p)].join('/');
-        const seq = seqs.get(dir) || 1; seqs.set(dir, seq + 1);
-        return filesOf(p, `${dir}/${fileNameFor(p, c.code, seq)}`).map(([name, blob]) => ({ name, blob, date: p.takenAt }));
+        const dir = [`${safeCode(c.code)}_${safeSeg(c.name)}`, ...destSegs(c, p, ym)].join('/');
+        return filesOf(p, `${dir}/${serialName(c.code, ymKey(ym, p), nextLocalSerial(c.id, ymKey(ym, p)))}`).map(([name, blob]) => ({ name, blob, date: p.takenAt }));
       }).flat();
       const zip = await makeZip(entries);
       const url = URL.createObjectURL(zip);
@@ -1328,7 +1374,7 @@ async function startSave() {
   show('progress');
   applyClientColor($('#prog-bar-head'), c);
   $('#prog-client').textContent = `${c.code}　${c.name}`;
-  $('#prog-dest').textContent = `${ym}　→ ${destText(c)}`;
+  $('#prog-dest').textContent = `${ymText(ym)}　→ ${destText(c)}`;
   $('#prog-errors').replaceChildren();
   $('#prog-text').textContent = '準備中…';
   $('#prog-bar').style.width = '0';
@@ -1495,7 +1541,7 @@ async function removeNode(nodes, i) {
   const n = nodes[i];
   const ids = new Set(subtreeIds(n));
   const pending = (await allPhotosMeta()).filter((p) => p.clientId === editing.id && ids.has(p.nodeId)).length;
-  const msg = `「${n.name}」${n.children?.length ? 'とその中の分類' : ''}を削除しますか？${pending ? `\nこの分類の未保存の画像 ${pending} 枚は「分類なし」になります。` : ''}`;
+  const msg = `「${n.name}」${n.children?.length ? 'とその中の分類' : ''}を削除しますか？${pending ? `\nこの分類の未保存の画像 ${pending} 枚は「お試しスキャン」に保存されます。` : ''}`;
   if (!confirm(msg)) return;
   nodes.splice(i, 1); renderTree();
 }
@@ -1588,7 +1634,9 @@ async function deleteClient() {
 function bind() {
   $('#btn-open-settings').addEventListener('click', () => show('settings'));
   $('#btn-first-client').addEventListener('click', () => openClient(null));
-  $('#inp-ym').addEventListener('change', (e) => { if (/^\d{4}-\d{2}$/.test(e.target.value)) { ym = e.target.value; renderHome(); } });
+  $('#inp-ym').addEventListener('change', (e) => { setYm(e.target.value); renderHome(); });
+  $('#dest-ym').addEventListener('change', (e) => { setYm(e.target.value); renderDest(); });
+  setYm(ym);
 
   $('#btn-dest-back').addEventListener('click', destBack);
   $('#btn-dest-review').addEventListener('click', () => { sel.nodeId = null; show('review'); });
@@ -1627,6 +1675,7 @@ function bind() {
     await deletePhoto(viewerPhoto.id); closeViewer(); show('camera');
   });
   $('#sel-move').addEventListener('change', (e) => movePhoto(e.target.value));
+  $('#sel-move-ym').addEventListener('change', (e) => movePhotoYm(e.target.value));
 
   $('#btn-retry').addEventListener('click', startSave);
   $('#btn-prog-home').addEventListener('click', () => show('home'));
