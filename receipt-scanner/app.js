@@ -7,6 +7,18 @@
  * - 画像とトークンは保存先以外の外部へ送らない。Googleのトークンはメモリのみに保持
  */
 
+// 画面（index.html）とプログラム（app.js）の版がずれていたら（古いキャッシュが残っていたとき）、キャッシュを消して読み込み直す
+const BUILD = '31'; // index.html の data-build と sw.js の版とそろえる
+if (document.body.dataset.build !== BUILD) {
+  let tried = false; try { tried = sessionStorage.getItem('magonote.rs.reload') === BUILD; sessionStorage.setItem('magonote.rs.reload', BUILD); } catch { /* 続ける */ }
+  if (!tried) {
+    const wipe = 'caches' in window ? caches.keys().then((ks) => Promise.all(ks.filter((k) => k.startsWith('magonote-receipt-scanner-')).map((k) => caches.delete(k)))) : Promise.resolve();
+    wipe.finally(() => location.reload());
+  } else {
+    document.body.insertAdjacentHTML('afterbegin', '<p style="margin:0;padding:12px 14px;background:#8e3a2e;color:#fff;font-size:15px">アプリの更新を読み込みきれませんでした。数分おいてから、アプリを閉じて開き直してください。</p>');
+  }
+  throw new Error('app version mismatch');
+}
 const CFG = window.APP_CONFIG || {};
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); Object.assign(e, props); e.append(...kids); return e; };
