@@ -24,8 +24,14 @@ const CONFIG = {
 const TOOL_FOLDER = 'レシートスキャナー';
 const SETTINGS_FILE = '設定.json';
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
-// 登録できる事業者フォルダの名前（「孫の手ツールボックス（A社）」の形）。提出先のアカウントのほかのフォルダには書き込ませない
+// 以前の方式の事業者フォルダの名前（「孫の手ツールボックス（A社）」）。これは今もそのまま使える
 const WORKSPACE_NAME = /^孫の手ツールボックス\s*[（(].+[）)]\s*$/;
+// 今の方式：共有フォルダ（名前は自由）の中に、提出先が「mgnt_tbox_事業者コード_事業者名」フォルダを作り、印を付ける。
+// 提出先が書き込むのは、この印の付いたフォルダ（または以前の方式のフォルダ）の中だけ
+const BOX_PREFIX = 'mgnt_tbox_';
+const BOX_MARK = { key: 'mgnt_tbox', value: 'box' };
+const CANCEL_FOLDER = '取り消し';
+const CANCEL_HOURS = 24;
 // 誰でも取れるメールのドメイン。スタッフを「@ドメイン」で指定するときに使えない（世界中の利用者がスタッフになってしまう）
 const FREE_MAIL = ['gmail.com', 'googlemail.com', 'yahoo.co.jp', 'yahoo.com', 'ymail.com', 'outlook.com', 'outlook.jp', 'hotmail.com', 'hotmail.co.jp',
   'live.com', 'live.jp', 'msn.com', 'icloud.com', 'me.com', 'mac.com', 'aol.com', 'proton.me', 'protonmail.com', 'docomo.ne.jp', 'ezweb.ne.jp',
@@ -36,7 +42,7 @@ function doGet() {
   checkOwner_();
   const o = office_();
   // 設置したアカウントも返す（アプリの確認画面に出し、偽の提出先と見分けられるようにする）
-  return out_({ ok: true, app: 'magonote-relay', tool: 'receipt-scanner', version: 4, office: o.name, configured: Boolean(o.name), owner: ownerEmail_(), issues: setupIssues_() });
+  return out_({ ok: true, app: 'magonote-relay', tool: 'receipt-scanner', version: 5, office: o.name, configured: Boolean(o.name), owner: ownerEmail_(), issues: setupIssues_() });
 }
 
 function doPost(e) {
@@ -65,6 +71,8 @@ const ACTIONS = {
   getSettings: (req, user) => { const ws = openWorkspace_(req.ws, user); return { settings: readSettings_(ws.tool) }; },
   saveSettings: (req, user) => ({ settings: saveSettings_(req, user) }),
   upload: (req, user) => upload_(req, user),
+  inspect: (req, user) => inspect_(req, user),
+  cancel: (req, user) => cancel_(req, user),
 };
 
 // ================================================================ 共通
@@ -190,7 +198,7 @@ function checkOwner_() {
 
 // ================================================================ 利用できるか（事業者フォルダの共有メンバーか）
 // 戻り値：'editor'（使える）/ 'viewer'（見るだけ）/ ''（使えない）
-function roleOn_(folderId, user) {
+function roleOn_(folderId, user, depth) {
   if (user.staff) return 'editor';
   const key = 'role:' + folderId + ':' + user.email;
   const hit = cache_().get(key);
@@ -208,6 +216,13 @@ function roleOn_(folderId, user) {
     });
     pageToken = res.nextPageToken;
   } while (pageToken);
+  // 箱（mgnt_tbox_…）は提出先が作るので、持ち主は提出先。共有フォルダ側の持ち主・共有相手も使えるよう、1つ上も見る
+  if (role !== 'editor' && !depth) {
+    try {
+      const it = DriveApp.getFolderById(folderId).getParents();
+      while (it.hasNext()) { const r = roleOn_(it.next().getId(), user, 1); if (r === 'editor') { role = r; break; } if (r && !role) role = r; }
+    } catch (e) { /* 上のフォルダが見えなければそのまま */ }
+  }
   cache_().put(key, role, 300);
   return role;
 }
@@ -244,6 +259,7 @@ function openWorkspace_(id, user, needEdit) {
   const role = roleOn_(id, user);
   if (!role || (needEdit !== false && role !== 'editor')) fail_('この事業者フォルダを使う権限がありません（フォルダの共有相手ではありません）', 'forbidden');
   const root = getFolder_(id);
+  if (!isBox_(root)) fail_('この事業者フォルダは使えません（提出先が作ったフォルダではありません）', 'forbidden');
   const tool = lock_(function () { return toolFolder_(root, true); });
   return { id: id, root: root, tool: tool, role: role };
 }
@@ -256,18 +272,84 @@ function listWorkspaces_(user) {
       if (role !== 'editor') return;
       const root = getFolder_(id);
       const tool = toolFolder_(root, false);
-      out.push({ id: id, folderName: root.getName(), settings: tool ? readSettings_(tool) : defaultSettings_(root) });
+      out.push({ id: id, folderName: root.getName(), settings: tool ? readSettings_(tool) : defaultSettings_(root), linkShared: linkShared_(id) });
     } catch (e) { /* 共有が外れた・削除されたフォルダは一覧に出さない */ }
   });
   return out;
 }
 
+// ---- 事業者フォルダ（箱）の見分け方
+function isBox_(folder) {
+  const id = folder.getId();
+  const hit = cache_().get('box:' + id);
+  if (hit) return hit === '1';
+  let ok = WORKSPACE_NAME.test(folder.getName());
+  if (!ok) {
+    try { const f = Drive.Files.get(id, { fields: 'properties', supportsAllDrives: true }); ok = Boolean(f.properties && f.properties[BOX_MARK.key] === BOX_MARK.value); } catch (e) { ok = false; }
+  }
+  cache_().put('box:' + id, ok ? '1' : '0', 21600);
+  return ok;
+}
+// 共有フォルダの中にある、印の付いた箱を探す
+function findBoxIn_(parentId) {
+  const q = "'" + parentId + "' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false and properties has { key='" + BOX_MARK.key + "' and value='" + BOX_MARK.value + "' }";
+  const res = Drive.Files.list({ q: q, fields: 'files(id,name)', supportsAllDrives: true, includeItemsFromAllDrives: true, pageSize: 10 });
+  return (res.files || [])[0] || null;
+}
+function boxName_(s) {
+  return cleanName_(BOX_PREFIX + (s.code || 'NOCODE') + '_' + (s.name || ''), 120);
+}
+// 「リンクを知っている全員」が見られる共有になっているか
+function linkShared_(id, depth) {
+  const key = 'anyone:' + id;
+  const hit = cache_().get(key);
+  if (hit) return hit === '1';
+  let any = false;
+  try {
+    let pageToken = null;
+    do {
+      const res = Drive.Permissions.list(id, { supportsAllDrives: true, pageSize: 100, pageToken: pageToken, fields: 'nextPageToken,permissions(type)' });
+      (res.permissions || []).forEach(function (p) { if (p.type === 'anyone') any = true; });
+      pageToken = res.nextPageToken;
+    } while (pageToken && !any);
+    // 箱の1つ上（共有フォルダ）がリンク共有なら、中のレシートも同じように見られる
+    if (!any && !depth) { const it = DriveApp.getFolderById(id).getParents(); while (it.hasNext() && !any) any = linkShared_(it.next().getId(), 1); }
+  } catch (e) { any = false; }
+  cache_().put(key, any ? '1' : '0', 300);
+  return any;
+}
+function ownerOf_(folder) {
+  try { const o = folder.getOwner(); return o ? o.getEmail() : ''; } catch (e) { return ''; }
+}
+// 登録の前に、選んだフォルダがどう扱われるかを調べる（アプリの確認画面に出す）
+function inspect_(req, user) {
+  const id = folderIdFrom_(req.folder);
+  const f = getFolder_(id);
+  if (roleOn_(id, user) !== 'editor') fail_('このフォルダの編集者ではないため登録できません', 'forbidden');
+  const info = { folderName: f.getName(), owner: ownerOf_(f), linkShared: linkShared_(id) };
+  if (isBox_(f)) return Object.assign(info, { mode: 'box', boxName: f.getName() });
+  const box = findBoxIn_(id);
+  if (box) return Object.assign(info, { mode: 'existing', boxName: box.name });
+  return Object.assign(info, { mode: 'new', boxName: boxName_(cleanSettings_(req.settings || {})) });
+}
 function register_(req, user) {
   const id = folderIdFrom_(req.folder);
-  const root = getFolder_(id);
-  if (!WORKSPACE_NAME.test(root.getName())) fail_('登録できるのは「孫の手ツールボックス（事業者名）」という名前のフォルダだけです。フォルダの名前を確認してください（いまの名前：' + root.getName() + '）', 'bad-request');
+  const picked = getFolder_(id);
   if (roleOn_(id, user) !== 'editor') fail_('このフォルダの編集者ではないため登録できません', 'forbidden');
   return lock_(function () {
+    // 選んだフォルダが箱そのものならそれを、そうでなければ中の箱（なければ作る）を使う
+    let root = picked;
+    if (!isBox_(picked)) {
+      const found = findBoxIn_(id);
+      if (found) root = DriveApp.getFolderById(found.id);
+      else {
+        const s0 = cleanSettings_(req.settings || {});
+        root = picked.createFolder(boxName_(s0));
+        Drive.Files.update({ properties: { mgnt_tbox: BOX_MARK.value } }, root.getId(), null, { supportsAllDrives: true });
+        cache_().put('box:' + root.getId(), '1', 21600);
+      }
+    }
+    const boxId = root.getId();
     const tool = toolFolder_(root, true);
     let s = readSettings_(tool);
     const existed = Boolean(s.updatedAt); // ほかの事務所・人がすでに設定済みなら、その設定を引き継ぐ
@@ -277,8 +359,8 @@ function register_(req, user) {
       writeSettings_(tool, s);
     }
     const ids = registry_();
-    if (ids.indexOf(id) < 0) { ids.push(id); setRegistry_(ids); }
-    return { id: id, folderName: root.getName(), settings: s, existed: existed };
+    if (ids.indexOf(boxId) < 0) { ids.push(boxId); setRegistry_(ids); }
+    return { id: boxId, folderName: root.getName(), settings: s, existed: existed, linkShared: linkShared_(boxId) };
   });
 }
 function unregister_(req, user) {
@@ -333,6 +415,9 @@ function saveSettings_(req, user) {
     const s = cleanSettings_(req.settings || {});
     s.updatedAt = Math.max(Date.now(), cur.updatedAt + 1); s.updatedBy = user.email;
     writeSettings_(ws.tool, s);
+    // 今の方式の箱は、事業者コード・名前が変わったらフォルダ名も付け直す
+    const nm = boxName_(s);
+    if (ws.root.getName().indexOf(BOX_PREFIX) === 0 && ws.root.getName() !== nm) { try { ws.root.setName(nm); } catch (e) { /* 名前を変えられなくても保存は続ける */ } }
     return s;
   });
 }
@@ -348,7 +433,16 @@ function upload_(req, user) {
   const bytes = Utilities.base64Decode(String(req.data || ''));
   if (!bytes.length) fail_('画像が空です', 'bad-request');
   if (bytes.length > MAX_UPLOAD_BYTES) fail_('画像が大きすぎます', 'bad-request');
+  // 二重保存の防止：同じ画像（アプリが付けた番号）がすでに保存済みなら、保存し直さずに前の結果を返す
+  const pid = String(req.pid || '').slice(0, 80);
+  const dupKey = pid ? 'up:' + hash_(ws.id + ':' + pid) : '';
+  const prev = dupKey && cache_().get(dupKey);
+  if (prev) {
+    try { const r = JSON.parse(prev); if (!DriveApp.getFileById(r.id).isTrashed()) return Object.assign(r, { dup: true }); } catch (e) { /* 消えていたら保存し直す */ }
+  }
   return lock_(function () {
+    const again = dupKey && cache_().get(dupKey); // 待っている間に、同じ画像の保存が終わっていた
+    if (again) { try { const r = JSON.parse(again); if (!DriveApp.getFileById(r.id).isTrashed()) return Object.assign(r, { dup: true }); } catch (e) { /* 保存し直す */ } }
     // 同時に保存しても同じ名前のフォルダが二重にならないよう、フォルダ作りとファイル名の決定は順番に行う
     let folder = ws.tool;
     segs.forEach(function (s) {
@@ -361,8 +455,52 @@ function upload_(req, user) {
     const file = folder.createFile(Utilities.newBlob(bytes, req.mime || 'image/jpeg', name));
     const taken = req.takenAt ? Utilities.formatDate(new Date(Number(req.takenAt)), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm:ss') : '';
     file.setDescription('撮影者: ' + user.email + (taken ? '\n撮影日時: ' + taken : '') + '\nレシートスキャナー（孫の手ツールボックス）で保存');
-    return { id: file.getId(), name: name, path: [TOOL_FOLDER].concat(segs).join('/') };
+    const result = { id: file.getId(), name: name, path: [TOOL_FOLDER].concat(segs).join('/'), at: Date.now() };
+    if (dupKey) cache_().put(dupKey, JSON.stringify(result), 21600);
+    return result;
   });
+}
+
+// ================================================================ 取り消し（送ってから24時間以内）
+// 消さずに「取り消し」フォルダへ移し、誰がいつ取り消したかを書き残す。取り消せるのは送った本人と事務所のスタッフ
+function cancel_(req, user) {
+  const ws = openWorkspace_(req.ws, user);
+  const ids = (Array.isArray(req.ids) ? req.ids : []).slice(0, 20);
+  const toolId = ws.tool.getId();
+  const moved = [];
+  lock_(function () {
+    const it = ws.tool.getFoldersByName(CANCEL_FOLDER);
+    const dest = it.hasNext() ? it.next() : ws.tool.createFolder(CANCEL_FOLDER);
+    ids.forEach(function (id) {
+      let f;
+      try { f = DriveApp.getFileById(String(id)); } catch (e) { fail_('取り消すファイルが見つかりません', 'not-found'); }
+      if (!isUnder_(f, toolId)) fail_('この事業者のファイルではありません', 'forbidden');
+      const desc = f.getDescription() || '';
+      if (!user.staff && desc.indexOf('撮影者: ' + user.email) < 0) fail_('自分が送った画像だけ取り消せます', 'forbidden');
+      if (Date.now() - f.getDateCreated().getTime() > CANCEL_HOURS * 3600 * 1000) fail_('送ってから' + CANCEL_HOURS + '時間を過ぎたので、アプリからは取り消せません。Googleドライブで整理してください', 'forbidden');
+      if (desc.indexOf('取り消し: ') >= 0) { moved.push(id); return; }
+      f.moveTo(dest);
+      f.setDescription(desc + '\n取り消し: ' + user.email + ' ' + Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm:ss'));
+      moved.push(id);
+    });
+  });
+  return { moved: moved };
+}
+// ファイルが、あるフォルダの下（何階層でも）にあるか
+function isUnder_(file, folderId) {
+  let level = [file.getParents()];
+  for (let depth = 0; depth < 16 && level.length; depth++) {
+    const next = [];
+    for (const it of level) {
+      while (it.hasNext()) {
+        const p = it.next();
+        if (p.getId() === folderId) return true;
+        next.push(p.getParents());
+      }
+    }
+    level = next;
+  }
+  return false;
 }
 // 「…_001.jpg」→「…_002.jpg」（「_元画像」付きも同様）。連番がなければ末尾に付ける
 function bumpSeq_(name) {

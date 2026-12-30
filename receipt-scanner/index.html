@@ -54,6 +54,17 @@
       <button id="btn-first-client" class="btn primary">事業者を追加</button>
     </div>
     <ul id="client-cards" class="cards"></ul>
+    <button id="btn-history" class="btn hidden history-btn">送信履歴</button>
+  </main>
+</section>
+
+<!-- 送信履歴 -->
+<section id="screen-history" class="screen hidden">
+  <header class="bar"><button id="btn-history-back" class="icon-btn" aria-label="戻る">←</button><h1>送信履歴</h1><span></span></header>
+  <main class="pad">
+    <p class="muted small">この端末から提出先へ保存した画像です（7日分）。送ってから24時間以内なら「取り消す」で、事業者フォルダの「取り消し」フォルダへ移せます。それより前のものは、Googleドライブで整理してください。</p>
+    <p id="history-empty" class="muted hidden">まだ送った画像はありません。</p>
+    <ul id="history-list" class="history"></ul>
   </main>
 </section>
 
@@ -128,6 +139,16 @@
 </section>
 
 <!-- 拡大表示 -->
+<div id="adjust" class="adjust hidden">
+  <p class="adjust-help">四隅の丸を、レシートの角までドラッグしてください</p>
+  <div class="adjust-stage"><canvas id="adjust-canvas"></canvas></div>
+  <div class="adjust-bar">
+    <button id="btn-adj-auto" class="btn">自動の位置に戻す</button>
+    <button id="btn-adj-all" class="btn">写真全体</button>
+    <button id="btn-adj-cancel" class="btn">やめる</button>
+    <button id="btn-adj-ok" class="btn primary">この形で切り出す</button>
+  </div>
+</div>
 <div id="viewer" class="viewer hidden">
   <img id="viewer-img" alt="">
   <label class="viewer-move">分類・事業者を付け替える
@@ -135,6 +156,7 @@
   </label>
   <label id="viewer-group" class="viewer-group hidden"><input type="checkbox" id="chk-viewer-group" checked> <span id="viewer-group-text">まとめ撮りの全部を一緒に回す</span></label>
   <div class="viewer-bar">
+    <button id="btn-viewer-adjust" class="btn hidden">⬚ 四隅を直す</button>
     <button id="btn-viewer-rotate-l" class="btn">↺ 左に回す</button>
     <button id="btn-viewer-rotate" class="btn">↻ 右に回す</button>
     <button id="btn-viewer-delete" class="btn danger">削除</button>
@@ -161,6 +183,7 @@
   </main>
   <footer class="foot">
     <button id="btn-retry" class="btn hidden">失敗分を再試行</button>
+    <button id="btn-prog-history" class="btn hidden">送信履歴を見る</button>
     <button id="btn-prog-home" class="btn primary">事業者の選択へ</button>
   </footer>
 </section>
@@ -250,7 +273,7 @@
     <div id="relay-box" class="card hidden">
       <label class="field" id="relay-url-field">事業者フォルダのURL
         <input id="inp-folder-url" type="url" autocomplete="off" placeholder="https://drive.google.com/drive/folders/…">
-        <span class="muted small">Googleドライブでフォルダを右クリック →「共有」→「リンクをコピー」したURLを貼り付けます。フォルダの名前は「孫の手ツールボックス（事業者名）」にし、事務所のアカウントに「編集者」で共有しておいてください。</span>
+        <span class="muted small">Googleドライブでフォルダを右クリック →「共有」→「リンクをコピー」したURLを貼り付けます。フォルダの名前は自由です。事務所のアカウントに「編集者」で共有しておいてください。登録すると、その中にアプリ用のフォルダ「mgnt_tbox_事業者コード_事業者名」を作ります（共有の設定は「制限付き」にしてください）。</span>
       </label>
       <p id="relay-folder"></p>
       <p class="muted small">ここで決めた事業者コード・名前・色・分類は、このフォルダを使う全員に共通です。</p>

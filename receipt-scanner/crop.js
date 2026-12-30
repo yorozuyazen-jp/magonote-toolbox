@@ -2,7 +2,7 @@
 /*
  * レシートの切り出し・傾き補正（端末内で処理。外部ライブラリなし）
  *
- * 黒っぽい下敷きの上の白いレシートを、明るさの差で見つける。
+ * 黒っぽい下敷きの上の白いレシートを、明るさの差で見つける（白い机の上などで見つからなければ、輪郭線で探す）。
  *  1) 縮小した白黒画像を2値化（大津の方法）し、文字の穴を埋めて、つながった白い領域を探す
  *  2) 各領域の外形（凸包）から四隅を求める（最小外接長方形 → 近い外形点で遠近のゆがみも拾う）
  *  3) 元の解像度で四隅を長方形に引き伸ばす（射影変換）
@@ -145,26 +145,110 @@
     return q.map((p) => { const dx = p[0] - cx; const dy = p[1] - cy; const d = Math.hypot(dx, dy) || 1; const k = (d + size * ratio) / d; return [cx + dx * k, cy + dy * k]; });
   }
 
-  // 写っているレシートを探す。戻り値：[{ quad: [[x,y]×4]（元画像の座標・左上から時計回り）, score }]（大きい順）
-  function detect(canvas, work = WORK) {
-    const W = canvas.width; const H = canvas.height;
-    const scale = Math.min(1, work / Math.max(W, H));
-    const w = Math.max(1, Math.round(W * scale)); const h = Math.max(1, Math.round(H * scale));
-    const c = document.createElement('canvas'); c.width = w; c.height = h;
-    const ctx = c.getContext('2d', { willReadFrequently: true });
-    ctx.drawImage(canvas, 0, 0, w, h);
-    const g = boxBlur(grayOf(ctx.getImageData(0, 0, w, h).data, w * h), w, h, 2);
-    c.width = 0; c.height = 0;
-    const { t, sep } = otsu(g);
-    const dbg = { t, sep: +sep.toFixed(3), comps: [] }; window.__cropDebug = dbg; // 調査用の途中経過
-    if (sep < 0.45) return []; // 明るさの差がはっきりしない（背景が白っぽい等）
-    let bin = new Uint8Array(w * h);
-    for (let i = 0; i < bin.length; i++) bin[i] = g[i] > t ? 1 : 0;
-    const r = Math.max(2, Math.round(Math.max(w, h) / 160));
-    bin = morph(morph(bin, w, h, r, true), w, h, r, false);       // 文字の穴を埋める
-    bin = morph(morph(bin, w, h, 2, false), w, h, 2, true);       // 細いつながり・小さな点を消す
+  // 輪郭の強さ（Sobel）
+  function sobel(g, w, h) {
+    const m = new Float32Array(w * h);
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const i = y * w + x;
+        const gx = g[i - w + 1] + 2 * g[i + 1] + g[i + w + 1] - g[i - w - 1] - 2 * g[i - 1] - g[i + w - 1];
+        const gy = g[i + w - 1] + 2 * g[i + w] + g[i + w + 1] - g[i - w - 1] - 2 * g[i - w] - g[i - w + 1];
+        m[i] = Math.abs(gx) + Math.abs(gy);
+      }
+    }
+    return m;
+  }
+  // 白い机など、明るさの差が小さいとき用：輪郭線で囲まれた内側を探す
+  function edgeRegions(g, w, h) {
+    const mag = sobel(g, w, h);
+    const sample = []; for (let i = 0; i < mag.length; i += 7) sample.push(mag[i]);
+    sample.sort((a, b) => a - b);
+    const med = sample[sample.length >> 1]; const p90 = sample[Math.floor(sample.length * 0.9)];
+    const T = Math.max(12, med * 4 + 4, Math.min(p90, 18)); // 机の細かい模様・ノイズは拾わない
+    // ヒステリシス：はっきりした輪郭につながっている弱い輪郭も拾う（薄い影しかないレシートの縁）
+    const TL = Math.max(7, T * 0.5, med * 2.5);
+    let e = new Uint8Array(w * h);
+    {
+      const st = new Int32Array(w * h); let sp = 0;
+      for (let i = 0; i < e.length; i++) if (mag[i] > T) { e[i] = 1; st[sp++] = i; }
+      while (sp) {
+        const p = st[--sp]; const x = p % w;
+        for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p >= w ? p - w : -1, p < w * (h - 1) ? p + w : -1, p >= w && x > 0 ? p - w - 1 : -1, p >= w && x < w - 1 ? p - w + 1 : -1, p < w * (h - 1) && x > 0 ? p + w - 1 : -1, p < w * (h - 1) && x < w - 1 ? p + w + 1 : -1]) {
+          if (q >= 0 && !e[q] && mag[q] > TL) { e[q] = 1; st[sp++] = q; }
+        }
+      }
+    }
+    const rc = Math.max(3, Math.round(Math.max(w, h) / 200));
+    e = morph(e, w, h, rc, true); // 途切れた輪郭をつなぐ
+    // 画面の端から、輪郭を越えずにたどり着ける所は外側
+    const out = new Uint8Array(w * h); const st = new Int32Array(w * h); let sp = 0;
+    const push = (i) => { if (!e[i] && !out[i]) { out[i] = 1; st[sp++] = i; } };
+    for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); }
+    for (let y = 0; y < h; y++) { push(y * w); push(y * w + w - 1); }
+    while (sp) {
+      const p = st[--sp]; const x = p % w;
+      if (x > 0) push(p - 1); if (x < w - 1) push(p + 1); if (p >= w) push(p - w); if (p < w * (h - 1)) push(p + w);
+    }
+    // 外側からたどり着けない所（輪郭線そのものと、その内側の文字なども含む）＝ 囲まれた物
+    let inside = new Uint8Array(w * h);
+    for (let i = 0; i < inside.length; i++) inside[i] = out[i] ? 0 : 1;
+    inside = morph(inside, w, h, rc, false); // 太らせた輪郭の分を戻す
+    const ro = Math.max(3, Math.round(Math.max(w, h) / 100));
+    inside = morph(morph(inside, w, h, ro, false), w, h, ro, true); // 机の模様や、近くのレシートとの細いつながりを切る
+    return inside;
+  }
+  // 白い領域の中の穴（外側とつながっていない黒い所）を埋める
+  function fillHoles(bin, w, h) {
+    const out = new Uint8Array(w * h); const st = new Int32Array(w * h); let sp = 0;
+    const push = (i) => { if (!bin[i] && !out[i]) { out[i] = 1; st[sp++] = i; } };
+    for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); }
+    for (let y = 0; y < h; y++) { push(y * w); push(y * w + w - 1); }
+    while (sp) {
+      const p = st[--sp]; const x = p % w;
+      if (x > 0) push(p - 1); if (x < w - 1) push(p + 1); if (p >= w) push(p - w); if (p < w * (h - 1)) push(p + w);
+    }
+    const r = new Uint8Array(w * h);
+    for (let i = 0; i < r.length; i++) r[i] = out[i] ? 0 : 1;
+    return r;
+  }
+  // くっついた領域を分ける：大きく削って残った芯ごとに、近い方の芯へ割り当て直す
+  function splitRegions(bin, w, h) {
+    // 削る量をいくつか試し、十分な大きさの芯がいちばん多く残る量を使う（長方形は削っても割れないので、割れたら別の物）
+    const minCore = MIN_AREA * w * h * 0.15;
+    let core = null; let bestN = 0;
+    for (const div of [60, 40, 28, 20, 16, 13]) {
+      const rr = Math.max(3, Math.round(Math.max(w, h) / div));
+      const c = morph(bin, w, h, rr, false);
+      const nBig = components(c, w, h).filter((k) => k.area >= minCore).length;
+      if (nBig > bestN) { bestN = nBig; core = c; }
+    }
+    if (!core || bestN <= 1) return components(bin, w, h); // 分ける必要なし
+    const lab = new Int32Array(w * h); const q = new Int32Array(w * h); let qh = 0; let qt = 0; let n = 0;
+    const seen = new Uint8Array(w * h);
+    for (let i = 0; i < core.length; i++) {
+      if (!core[i] || seen[i]) continue;
+      n += 1; const st = [i]; seen[i] = 1;
+      while (st.length) { const p = st.pop(); lab[p] = n; q[qt++] = p; const x = p % w;
+        for (const r of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p >= w ? p - w : -1, p < w * (h - 1) ? p + w : -1]) if (r >= 0 && core[r] && !seen[r]) { seen[r] = 1; st.push(r); } }
+    }
+    while (qh < qt) { // 芯から外へ、元の領域の中だけを広げる
+      const p = q[qh++]; const x = p % w;
+      for (const r of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p >= w ? p - w : -1, p < w * (h - 1) ? p + w : -1]) if (r >= 0 && bin[r] && !lab[r]) { lab[r] = lab[p]; q[qt++] = r; }
+    }
+    const comps = [];
+    for (let k = 1; k <= n; k++) comps.push({ area: 0, minX: w, minY: h, maxX: 0, maxY: 0, edge: [] });
+    for (let p = 0; p < w * h; p++) {
+      const L = lab[p]; if (!L) continue;
+      const c = comps[L - 1]; const x = p % w; const y = (p - x) / w;
+      c.area += 1; if (x < c.minX) c.minX = x; if (x > c.maxX) c.maxX = x; if (y < c.minY) c.minY = y; if (y > c.maxY) c.maxY = y;
+      if (x === 0 || y === 0 || x === w - 1 || y === h - 1 || lab[p - 1] !== L || lab[p + 1] !== L || lab[p - w] !== L || lab[p + w] !== L) c.edge.push([x, y]);
+    }
+    return comps;
+  }
+  // 2値画像から、レシートらしい四角形を集める
+  function quadsFrom(comps, w, h, scale, W, H, dbg, minFill) {
     const found = [];
-    for (const comp of components(bin, w, h)) {
+    for (const comp of comps) {
       if (comp.area < MIN_AREA * w * h) continue;
       dbg.comps.push({ area: comp.area, box: [comp.minX, comp.minY, comp.maxX, comp.maxY] });
       // 画面の端に触れている白い領域は、テーブルや服などの背景とみなす（レシートは枠の内側に置いて撮る）
@@ -176,9 +260,42 @@
       let quad = rect.corners.map((cp) => hull.reduce((b, p) => (Math.hypot(p[0] - cp[0], p[1] - cp[1]) < Math.hypot(b[0] - cp[0], b[1] - cp[1]) ? p : b), hull[0]));
       if (polyArea(quad) < 0.85 * rect.area) quad = rect.corners;
       const fill = comp.area / Math.max(1, polyArea(quad));
-      if (fill < 0.6) continue; // 長方形らしくない
+      if (fill < minFill) continue; // 長方形らしくない
       quad = expand(orderCorners(quad), MARGIN).map((p) => [Math.min(W, Math.max(0, p[0] / scale)), Math.min(H, Math.max(0, p[1] / scale))]);
       found.push({ quad, score: fill, area: comp.area });
+    }
+    return found;
+  }
+
+  // 写っているレシートを探す。戻り値：[{ quad: [[x,y]×4]（元画像の座標・左上から時計回り）, score }]（大きい順）
+  // 1) 明るさの差（黒っぽい下敷きの上の白いレシート）で探す
+  // 2) 見つからなければ、輪郭線で囲まれた所を探す（白い机の上など）
+  function detect(canvas, work = WORK) {
+    const W = canvas.width; const H = canvas.height;
+    const scale = Math.min(1, work / Math.max(W, H));
+    const w = Math.max(1, Math.round(W * scale)); const h = Math.max(1, Math.round(H * scale));
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(canvas, 0, 0, w, h);
+    const g = boxBlur(grayOf(ctx.getImageData(0, 0, w, h).data, w * h), w, h, 2);
+    c.width = 0; c.height = 0;
+    const { t, sep } = otsu(g);
+    const dbg = { t, sep: +sep.toFixed(3), comps: [], mode: 'brightness' }; window.__cropDebug = dbg; // 調査用の途中経過
+    let found = [];
+    if (sep >= 0.45) {
+      let bin = new Uint8Array(w * h);
+      for (let i = 0; i < bin.length; i++) bin[i] = g[i] > t ? 1 : 0;
+      const r = Math.max(2, Math.round(Math.max(w, h) / 160));
+      bin = morph(morph(bin, w, h, r, true), w, h, r, false);       // 文字の穴を埋める
+      bin = morph(morph(bin, w, h, 2, false), w, h, 2, true);       // 細いつながり・小さな点を消す
+      found = quadsFrom(components(bin, w, h), w, h, scale, W, H, dbg, 0.6);
+    }
+    // 輪郭で探すのは、背景が明るいとき（明るさの差が小さい、または画面の端までつながる大きな明るい所＝白い机がある）だけ。
+    // 黒い下敷きで手がレシートを隠した瞬間などに、手や影を誤って拾わないようにする
+    const brightBg = sep < 0.45 || dbg.comps.some((k) => k.skip === 'edge' && k.area > 0.3 * w * h);
+    if (!found.length && brightBg) {
+      dbg.mode = 'edges';
+      found = quadsFrom(splitRegions(edgeRegions(g, w, h), w, h), w, h, scale, W, H, dbg, 0.75);
     }
     return found.sort((a, b) => b.area - a.area);
   }

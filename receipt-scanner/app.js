@@ -42,7 +42,7 @@ function normalizeClient(c, i) {
   return {
     id: c.id || uid(), code: c.code || 'X', name: c.name || '', color: c.color || COLORS[i % COLORS.length],
     dest: Object.assign({ type: 'download' }, c.dest || {}), tree: Array.isArray(c.tree) ? c.tree : [],
-    updatedAt: c.updatedAt || 0,
+    updatedAt: c.updatedAt || 0, linkShared: Boolean(c.linkShared),
   };
 }
 function loadSettings() {
@@ -108,18 +108,28 @@ function cloneTree(nodes) { return nodes.map((n) => ({ id: uid(), name: n.name, 
 const DB_NAME = 'magonote-receipt-scanner';
 const STORE = 'photos';
 const HANDLES = 'handles'; // PCのフォルダの指定（事業者ID → フォルダのハンドル）
+const SENT = 'sent';       // 送信履歴（提出先に保存できたもの。小さな見本画像つき、7日間）
 const dbReady = new Promise((resolve, reject) => {
-  const req = indexedDB.open(DB_NAME, 2);
+  const req = indexedDB.open(DB_NAME, 3);
   req.onupgradeneeded = () => {
     const db = req.result;
     if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'id' }).createIndex('byClientYm', ['clientId', 'ym']);
     if (!db.objectStoreNames.contains(HANDLES)) db.createObjectStore(HANDLES);
+    if (!db.objectStoreNames.contains(SENT)) db.createObjectStore(SENT, { keyPath: 'fileId' });
   };
   req.onsuccess = () => resolve(req.result);
   req.onerror = () => reject(req.error);
 });
 const txDone = (t) => new Promise((res, rej) => { t.oncomplete = () => res(); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); });
 const reqResult = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+async function putSent(r) { const db = await dbReady; const t = db.transaction(SENT, 'readwrite'); t.objectStore(SENT).put(r); return txDone(t); }
+async function listSent() {
+  const db = await dbReady; const all = await reqResult(db.transaction(SENT).objectStore(SENT).getAll());
+  const old = all.filter((r) => Date.now() - r.sentAt > 7 * 86400e3);
+  if (old.length) { const t = db.transaction(SENT, 'readwrite'); old.forEach((r) => t.objectStore(SENT).delete(r.fileId)); await txDone(t); }
+  return all.filter((r) => Date.now() - r.sentAt <= 7 * 86400e3).sort((a, b) => b.sentAt - a.sentAt);
+}
+async function clearSent() { const db = await dbReady; const t = db.transaction(SENT, 'readwrite'); t.objectStore(SENT).clear(); return txDone(t); }
 async function putPhoto(p) { const db = await dbReady; const t = db.transaction(STORE, 'readwrite'); t.objectStore(STORE).put(p); return txDone(t); }
 async function deletePhoto(id) { const db = await dbReady; const t = db.transaction(STORE, 'readwrite'); t.objectStore(STORE).delete(id); return txDone(t); }
 async function listPhotos(clientId, ym) {
@@ -144,14 +154,14 @@ async function setHandle(clientId, h) { const db = await dbReady; const t = db.t
 async function deleteHandle(clientId) { const db = await dbReady; const t = db.transaction(HANDLES, 'readwrite'); t.objectStore(HANDLES).delete(clientId); return txDone(t); }
 
 // ================================================================ 画面切り替え
-const screens = ['login', 'office', 'home', 'dest', 'camera', 'review', 'progress', 'settings', 'client'];
+const screens = ['history', 'login', 'office', 'home', 'dest', 'camera', 'review', 'progress', 'settings', 'client'];
 let currentScreen = 'home';
 function show(name) {
   if (currentScreen === 'camera' && name !== 'camera') stopCamera();
   screens.forEach((s) => $(`#screen-${s}`).classList.toggle('hidden', s !== name));
   currentScreen = name;
   window.scrollTo(0, 0);
-  ({ login: renderLogin, office: renderOffice, home: renderHome, dest: renderDest, review: renderReview, settings: renderSettings, camera: startCamera })[name]?.();
+  ({ history: renderHistory, login: renderLogin, office: renderOffice, home: renderHome, dest: renderDest, review: renderReview, settings: renderSettings, camera: startCamera })[name]?.();
 }
 
 // いま選んでいる事業者・分類・年月
@@ -162,6 +172,12 @@ const selClient = () => clientById(sel.clientId);
 // ================================================================ 1. 事業者を選ぶ
 async function renderHome() {
   renderAccountBar();
+  $('#btn-history').classList.toggle('hidden', !isRelayMode());
+  if (isRelayMode()) {
+    const sent = await listSent(); const today = new Date().toDateString();
+    const nToday = sent.filter((r) => r.status === 'sent' && new Date(r.sentAt).toDateString() === today).length;
+    $('#btn-history').textContent = nToday ? `送信履歴（今日 ${nToday}枚 保存済み）` : '送信履歴';
+  }
   const has = settings.clients.length > 0;
   $('#home-empty').classList.toggle('hidden', has);
   $('#home-empty-text').textContent = isRelayMode()
@@ -173,6 +189,7 @@ async function renderHome() {
     const n = meta.filter((p) => p.clientId === c.id && p.ym === ym).length;
     const b = el('button', {},
       el('div', { className: 'c-main' }, el('div', { className: 'c-title', textContent: `${c.code}　${c.name}` }), el('div', { className: 'c-sub', textContent: destText(c) })),
+      ...(c.linkShared ? [el('span', { className: 'badge warn', textContent: '⚠ リンク共有' })] : []),
       ...(n ? [el('span', { className: 'badge', textContent: `未保存 ${n}` })] : []),
       el('span', { className: 'chev', textContent: '›' }));
     applyClientColor(b, c);
@@ -180,9 +197,14 @@ async function renderHome() {
     return el('li', {}, b);
   }));
 }
+const linkWarned = new Set();
 function chooseClient(id) {
   const c = clientById(id);
   if (!c) return;
+  if (c.linkShared && !linkWarned.has(id)) {
+    linkWarned.add(id);
+    alert(`「${c.name}」の事業者フォルダは「リンクを知っている全員」が見られる共有になっています。\nレシート画像が第三者に見られるおそれがあるので、Googleドライブで共有の設定（一般的なアクセス）を「制限付き」に変えてください。`);
+  }
   sel.clientId = id; sel.nodeId = null; sel.stack = [];
   if (c.tree.length === 0) show('camera'); else show('dest');
 }
@@ -354,8 +376,13 @@ async function capture() {
     const takenAt = Date.now();
     const groupId = quads.length > 1 ? uid() : null; // 1枚の写真から切り出したものの組
     const pieces = quads.length ? quads : [null];
+    // 撮った写真全体（縮小）を端末に残しておく：あとで四隅を手で直せるように。送るのは「元画像を残す」設定のときだけ
+    const srcCv = ReceiptCrop.downscale(canvas, settings.maxEdge);
+    const k = srcCv.width / canvas.width; const srcW = srcCv.width; const srcH = srcCv.height;
+    const src = await toJpeg(srcCv);
+    if (srcCv !== canvas) { srcCv.width = 0; srcCv.height = 0; }
     // 元画像は組の最初の1枚にだけ付ける（同じ写真を何度も保存しない）
-    const original = settings.keepOriginal && quads.length ? await toJpeg(ReceiptCrop.downscale(canvas, settings.maxEdge)) : null;
+    const original = settings.keepOriginal && quads.length ? src : null;
     let lastBlob = null; let outSize = '';
     for (let i = 0; i < pieces.length; i++) {
       let cv;
@@ -366,7 +393,8 @@ async function capture() {
       const blob = await toJpeg(cv);
       if (!blob) throw new Error('画像を作れませんでした');
       await putPhoto({ id: uid(), clientId: c.id, nodeId: sel.nodeId, ym, takenAt: takenAt + i, blob, original: i === 0 ? original : null, cropped: Boolean(pieces[i]),
-        groupId, part: groupId ? i + 1 : undefined, parts: groupId ? pieces.length : undefined, autoRot: pieces[i] && rot ? rot : 0, userRot: 0, w: cv.width, h: cv.height });
+        groupId, part: groupId ? i + 1 : undefined, parts: groupId ? pieces.length : undefined, autoRot: pieces[i] && rot ? rot : 0, userRot: 0, outRot: pieces[i] && rot ? rot : 0,
+        src, srcW, srcH, quad: pieces[i] ? pieces[i].map((pt) => [pt[0] * k, pt[1] * k]) : null, w: cv.width, h: cv.height });
       outSize = outSize || `${cv.width}×${cv.height}`;
       if (cv !== canvas) { cv.width = 0; cv.height = 0; } // メモリを早めに解放
       lastBlob = blob; shotCount += 1;
@@ -413,7 +441,7 @@ const AUTO = {
 };
 const previewCanvas = document.createElement('canvas');
 let liveTimer = null; let liveQuad = null; let liveK = 1; let liveHist = [];
-let lastSig = null; let armed = true; let goneCount = 0; let lastShotAt = -Infinity;
+let lastSig = null; let armed = true; let goneCount = 0; let lastShotAt = -Infinity; let changeTicks = 0;
 window.__autoDebug = null;
 
 const liveOn = () => settings.autoShutter || settings.autoCrop;
@@ -476,7 +504,7 @@ function liveTick() {
       let since = now;
       for (let i = liveHist.length - 1; i >= 0; i--) { if (quadShift(liveHist[i].q, q) > tol) break; since = liveHist[i].t; }
       stableFor = now - since;
-      if (!armed && lastSig) { diff = sigDiff(signature(q), lastSig); if (diff >= AUTO.changeMin) armed = true; } // 別のレシートに替えた
+      if (!armed && lastSig) { diff = sigDiff(signature(q), lastSig); changeTicks = diff >= AUTO.changeMin ? changeTicks + 1 : 0; if (changeTicks >= 2) armed = true; } // 別のレシートに替えた（手ぶれで一瞬違って見えただけでは撮り直さない）
     }
     const cooled = now - lastShotAt >= AUTO.cooldownMs;
     const progress = q && armed && cooled ? Math.min(1, stableFor / AUTO.stableMs) : 0;
@@ -518,7 +546,7 @@ function drawOverlay(qs, state, progress) {
 // 撮影した瞬間に呼ぶ：いま写っているレシートを「撮影済み」として覚える
 function markShot() {
   lastShotAt = performance.now(); liveHist = [];
-  lastSig = liveQuad ? signature(liveQuad) : null;
+  lastSig = liveQuad ? signature(liveQuad) : null; changeTicks = 0;
   armed = !lastSig; // 見た目を覚えられなかったときは、次もすぐ撮れるようにする
 }
 function resetLive() { liveHist = []; liveQuad = null; lastSig = null; armed = true; goneCount = 0; lastShotAt = -Infinity; }
@@ -572,6 +600,7 @@ async function renderReview() {
 }
 function openViewer(photo, url) {
   viewerPhoto = photo;
+  $('#btn-viewer-adjust').classList.toggle('hidden', !photo.src);
   $('#viewer-group').classList.toggle('hidden', !photo.groupId);
   if (photo.groupId) { $('#chk-viewer-group').checked = true; $('#viewer-group-text').textContent = `まとめ撮りの${photo.parts}枚を一緒に回す`; }
   $('#viewer-img').src = url;
@@ -607,6 +636,7 @@ async function rotatePhoto(p, deg) {
   p.blob = await rotateBlob(p.blob, deg);
   if (p.original) p.original = await rotateBlob(p.original, deg);
   p.userRot = ((p.userRot || 0) + deg) % 360;
+  p.outRot = ((p.outRot || 0) + deg) % 360;
   await putPhoto(p);
 }
 // まとめ撮りの組の写真（いまの写真を含む）
@@ -631,6 +661,100 @@ async function rotateOnce(deg) {
   $('#viewer-img').src = viewerUrl;
 }
 let viewerUrl = null; // 回転後の拡大表示用（一覧の作り直しで消されないよう別に持つ）
+
+// ================================================================ 四隅を手で直す
+const adj = { photo: null, img: null, quad: null, auto: null, drag: -1, fit: null };
+async function openAdjust() {
+  const p = viewerPhoto; if (!p || !p.src) return;
+  const bmp = await createImageBitmap(p.src);
+  const W = bmp.width; const H = bmp.height;
+  const inset = (r) => [[W * r, H * r], [W * (1 - r), H * r], [W * (1 - r), H * (1 - r)], [W * r, H * (1 - r)]];
+  adj.photo = p; adj.img = bmp;
+  adj.auto = p.quad ? p.quad.map((q) => q.slice()) : null;
+  adj.quad = (p.quad || inset(0.08)).map((q) => q.slice());
+  $('#btn-adj-auto').classList.toggle('hidden', !adj.auto);
+  $('#adjust').classList.remove('hidden');
+  drawAdjust();
+}
+function closeAdjust() {
+  $('#adjust').classList.add('hidden');
+  adj.img?.close?.(); adj.img = null; adj.photo = null;
+}
+function adjustLayout() {
+  const cv = $('#adjust-canvas'); const box = cv.parentElement.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(box.width * dpr); cv.height = Math.round(box.height * dpr);
+  const s = Math.min(cv.width / adj.img.width, cv.height / adj.img.height) * 0.92;
+  adj.fit = { s, ox: (cv.width - adj.img.width * s) / 2, oy: (cv.height - adj.img.height * s) / 2, dpr };
+}
+function drawAdjust(mag) {
+  if (!adj.img) return;
+  adjustLayout();
+  const cv = $('#adjust-canvas'); const x = cv.getContext('2d'); const { s, ox, oy, dpr } = adj.fit;
+  x.fillStyle = '#111'; x.fillRect(0, 0, cv.width, cv.height);
+  x.drawImage(adj.img, ox, oy, adj.img.width * s, adj.img.height * s);
+  const pts = adj.quad.map((q) => [ox + q[0] * s, oy + q[1] * s]);
+  // 切り出す範囲の外を暗くする
+  x.save(); x.beginPath(); x.rect(0, 0, cv.width, cv.height); pts.forEach((p, i) => (i ? x.lineTo(...p) : x.moveTo(...p))); x.closePath();
+  x.fillStyle = 'rgba(0,0,0,.5)'; x.fill('evenodd'); x.restore();
+  x.beginPath(); pts.forEach((p, i) => (i ? x.lineTo(...p) : x.moveTo(...p))); x.closePath();
+  x.lineWidth = 3 * dpr; x.strokeStyle = '#f2c744'; x.stroke();
+  pts.forEach((p, i) => {
+    x.beginPath(); x.arc(p[0], p[1], 14 * dpr, 0, Math.PI * 2);
+    x.fillStyle = i === adj.drag ? 'rgba(242,199,68,.9)' : 'rgba(255,255,255,.85)'; x.fill();
+    x.lineWidth = 2 * dpr; x.strokeStyle = '#1f5e4a'; x.stroke();
+  });
+  // ドラッグ中は、指で隠れる所を拡大して上に出す
+  if (adj.drag >= 0) {
+    const q = adj.quad[adj.drag]; const R = 60 * dpr; const z = 3;
+    const cx = pts[adj.drag][0] < cv.width / 2 ? cv.width - R - 12 * dpr : R + 12 * dpr; const cy = R + 12 * dpr;
+    x.save(); x.beginPath(); x.arc(cx, cy, R, 0, Math.PI * 2); x.clip();
+    const sz = (2 * R) / (s * z);
+    x.drawImage(adj.img, q[0] - sz / 2, q[1] - sz / 2, sz, sz, cx - R, cy - R, 2 * R, 2 * R);
+    x.restore();
+    x.beginPath(); x.arc(cx, cy, R, 0, Math.PI * 2); x.lineWidth = 3 * dpr; x.strokeStyle = '#fff'; x.stroke();
+    x.beginPath(); x.moveTo(cx - 10 * dpr, cy); x.lineTo(cx + 10 * dpr, cy); x.moveTo(cx, cy - 10 * dpr); x.lineTo(cx, cy + 10 * dpr); x.strokeStyle = '#f2c744'; x.lineWidth = 2 * dpr; x.stroke();
+  }
+}
+function adjPoint(e) {
+  const cv = $('#adjust-canvas'); const r = cv.getBoundingClientRect(); const { s, ox, oy, dpr } = adj.fit;
+  return [((e.clientX - r.left) * dpr - ox) / s, ((e.clientY - r.top) * dpr - oy) / s];
+}
+function adjDown(e) {
+  if (!adj.img) return;
+  const p = adjPoint(e); const { s, dpr } = adj.fit; const reach = (36 * dpr) / s;
+  let best = -1; let bd = Infinity;
+  adj.quad.forEach((q, i) => { const d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (d < bd) { bd = d; best = i; } });
+  if (bd > reach) return;
+  adj.drag = best; adj.off = [adj.quad[best][0] - p[0], adj.quad[best][1] - p[1]];
+  e.target.setPointerCapture?.(e.pointerId); e.preventDefault(); drawAdjust();
+}
+function adjMove(e) {
+  if (adj.drag < 0) return;
+  const p = adjPoint(e); const W = adj.img.width; const H = adj.img.height;
+  adj.quad[adj.drag] = [Math.min(W, Math.max(0, p[0] + adj.off[0])), Math.min(H, Math.max(0, p[1] + adj.off[1]))];
+  e.preventDefault(); drawAdjust();
+}
+function adjUp() { if (adj.drag < 0) return; adj.drag = -1; drawAdjust(); }
+async function applyAdjust() {
+  const p = adj.photo; if (!p) return;
+  const btn = $('#btn-adj-ok'); btn.disabled = true;
+  try {
+    const src = el('canvas', { width: adj.img.width, height: adj.img.height }); src.getContext('2d').drawImage(adj.img, 0, 0);
+    let cv = ReceiptCrop.warpQuad(src, adj.quad, settings.maxEdge);
+    src.width = 0;
+    if (p.outRot) { const r = ReceiptCrop.rotateCanvas(cv, p.outRot); cv.width = 0; cv = r; }
+    const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', Number(settings.quality)));
+    p.blob = blob; p.quad = adj.quad.map((q) => q.slice()); p.cropped = true; p.w = cv.width; p.h = cv.height; p.manual = true;
+    cv.width = 0;
+    await putPhoto(p);
+    closeAdjust();
+    await renderReview();
+    if (viewerUrl) URL.revokeObjectURL(viewerUrl);
+    viewerUrl = URL.createObjectURL(p.blob); $('#viewer-img').src = viewerUrl;
+    toast('切り出し直しました', 1800);
+  } catch (e) { toast(`切り出し直せませんでした（${e.message}）`, 4000); } finally { btn.disabled = false; }
+}
 function closeViewer() { if (viewerUrl) { URL.revokeObjectURL(viewerUrl); viewerUrl = null; } viewerPhoto = null; $('#viewer').classList.add('hidden'); $('#viewer-img').removeAttribute('src'); }
 async function movePhoto(value) {
   if (!viewerPhoto) return;
@@ -757,10 +881,29 @@ async function relayCall(action, params, token) {
   }
   return j;
 }
+// 通信の失敗（電波が悪いなど）なら、少し待って送り直す。提出先は同じ画像を二重に保存しない
+async function relayCallRetry(action, params, token, onWait) {
+  const waits = [1500, 4000, 9000];
+  for (let i = 0; ; i++) {
+    try { return await relayCall(action, params, token); } catch (e) {
+      if (e.code || i >= waits.length) throw e; // 提出先が断った（権限など）ときは送り直さない
+      onWait?.(i + 1);
+      await new Promise((r) => setTimeout(r, waits[i]));
+    }
+  }
+}
+async function thumbOf(blob) {
+  try {
+    const bmp = await createImageBitmap(blob); const s = Math.min(1, 220 / Math.max(bmp.width, bmp.height));
+    const c = el('canvas', { width: Math.round(bmp.width * s), height: Math.round(bmp.height * s) });
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); bmp.close?.();
+    return await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.7));
+  } catch { return null; }
+}
 function wsToClient(w, i) {
   const s = w.settings || {};
   return normalizeClient({ id: w.id, code: s.code || '----', name: s.name || w.folderName, color: s.color || COLORS[i % COLORS.length],
-    tree: s.tree || [], updatedAt: s.updatedAt || 0, dest: { type: 'relay', folderName: w.folderName } }, i);
+    tree: s.tree || [], updatedAt: s.updatedAt || 0, linkShared: Boolean(w.linkShared), dest: { type: 'relay', folderName: w.folderName } }, i);
 }
 async function refreshWorkspaces(token) {
   const j = await relayCall('list', {}, token);
@@ -914,7 +1057,7 @@ function saveOffice() {
 
 async function clearDeviceData() {
   const db = await dbReady;
-  const t = db.transaction([STORE, HANDLES], 'readwrite'); t.objectStore(STORE).clear(); t.objectStore(HANDLES).clear();
+  const t = db.transaction([STORE, HANDLES, SENT], 'readwrite'); t.objectStore(STORE).clear(); t.objectStore(HANDLES).clear(); t.objectStore(SENT).clear();
   await txDone(t);
   try { localStorage.removeItem(SETTINGS_KEY); } catch { /* なし */ }
   settings = loadSettings();
@@ -1101,8 +1244,13 @@ const adapters = {
       for (const p of photos) {
         try {
           const path = pathNames(c, p.nodeId); // フォルダ名の整え方は提出先が行う
-          const main = await relayCall('upload', { ws: c.id, ym, path, name: fileNameFor(p, c.code, 1), mime: 'image/jpeg', takenAt: p.takenAt, data: await blobToBase64(p.blob) }, token);
-          if (p.original) await relayCall('upload', { ws: c.id, ym, path, name: origName(main.name), keepName: true, mime: 'image/jpeg', takenAt: p.takenAt, data: await blobToBase64(p.original) }, token);
+          const wait = (n) => ui.note(`電波が不安定なため、送り直しています（${n}回目）…`);
+          const main = await relayCallRetry('upload', { ws: c.id, ym, path, name: fileNameFor(p, c.code, 1), mime: 'image/jpeg', takenAt: p.takenAt, pid: p.id, data: await blobToBase64(p.blob) }, token, wait);
+          let orig = null;
+          if (p.original) orig = await relayCallRetry('upload', { ws: c.id, ym, path, name: origName(main.name), keepName: true, mime: 'image/jpeg', takenAt: p.takenAt, pid: `${p.id}:orig`, data: await blobToBase64(p.original) }, token, wait);
+          // 送信履歴に残す（保存できたかの確認と、24時間以内の取り消し用）
+          await putSent({ fileId: main.id, origId: orig?.id || null, ws: c.id, code: c.code, clientName: c.name, place: pathLabel(c, p.nodeId), ym,
+            name: main.name, path: main.path, sentAt: Date.now(), takenAt: p.takenAt, thumb: await thumbOf(p.blob), status: 'sent', by: settings.account?.email || '' });
           await deletePhoto(p.id); ui.done(p);
         } catch (e) {
           ui.fail(p, e);
@@ -1130,6 +1278,41 @@ const adapters = {
   },
 };
 
+// ================================================================ 送信履歴（この端末から提出先へ送ったもの）と取り消し
+const CANCEL_MS = 24 * 3600e3;
+let historyUrls = [];
+async function renderHistory() {
+  historyUrls.forEach((u) => URL.revokeObjectURL(u)); historyUrls = [];
+  const list = await listSent();
+  $('#history-empty').classList.toggle('hidden', list.length > 0);
+  let lastDay = '';
+  const items = [];
+  for (const r of list) {
+    const day = new Date(r.sentAt).toLocaleDateString('ja-JP', { month: 'long', day: 'numeric', weekday: 'short' });
+    if (day !== lastDay) { items.push(el('li', { className: 'h-day', textContent: day })); lastDay = day; }
+    const url = r.thumb ? URL.createObjectURL(r.thumb) : ''; if (url) historyUrls.push(url);
+    const canCancel = r.status === 'sent' && Date.now() - r.sentAt < CANCEL_MS && isRelayMode();
+    const time = new Date(r.sentAt).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+    const btn = canCancel ? el('button', { className: 'btn small', textContent: '取り消す' }) : null;
+    btn?.addEventListener('click', () => cancelSent(r));
+    items.push(el('li', { className: `h-item ${r.status}` },
+      url ? el('img', { src: url, alt: '' }) : el('div', { className: 'h-noimg' }),
+      el('div', { className: 'h-main' },
+        el('div', { className: 'h-title', textContent: `${r.code}　${r.clientName}` }),
+        el('div', { className: 'h-sub', textContent: `${r.place}　${time}` }),
+        el('div', { className: 'h-status', textContent: r.status === 'canceled' ? '取り消し済み（「取り消し」フォルダへ移しました）' : '✓ 保存済み' })),
+      ...(btn ? [btn] : [])));
+  }
+  $('#history-list').replaceChildren(...items);
+}
+function cancelSent(r) {
+  if (!confirm(`この画像の保存を取り消します。\n${r.code} ${r.clientName}　${r.place}\n\n画像は消さずに、事業者フォルダの「取り消し」フォルダへ移します（誰がいつ取り消したかも記録されます）。`)) return;
+  const tp = relayToken();
+  tp.then((token) => relayCallRetry('cancel', { ws: r.ws, ids: [r.fileId, r.origId].filter(Boolean) }, token))
+    .then(async () => { r.status = 'canceled'; await putSent(r); toast('取り消しました', 2000); renderHistory(); })
+    .catch((e) => toast(e.message, 6000));
+}
+
 // ================================================================ 5. 保存の実行
 let saving = false;
 async function startSave() {
@@ -1150,6 +1333,7 @@ async function startSave() {
   $('#prog-text').textContent = '準備中…';
   $('#prog-bar').style.width = '0';
   $('#btn-retry').classList.add('hidden');
+  $('#btn-prog-history').classList.add('hidden');
   $('#prog-action').classList.add('hidden');
   $('#btn-prog-home').disabled = true;
   let ok = 0; let ng = 0; let total = 0;
@@ -1158,6 +1342,7 @@ async function startSave() {
   const ui = {
     done: () => { ok += 1; update(); },
     fail: (p, e) => { ng += 1; update(); addError(`${pathLabel(c, p.nodeId)} ${stamp(p.takenAt)}：${e.message}`); },
+    note: (msg) => { $('#prog-text').textContent = msg; },
     action: (msg, label) => new Promise((resolve) => {
       $('#prog-action-msg').textContent = msg;
       const btn = $('#btn-prog-action'); btn.textContent = label;
@@ -1180,6 +1365,7 @@ async function startSave() {
     $('#btn-retry').classList.toggle('hidden', left === 0);
     if (left === 0 && total > 0) $('#prog-text').textContent = `${total}枚すべて保存しました`;
     else if (left > 0) $('#prog-text').textContent += `　未保存 ${left} 枚は端末に残っています`;
+    $('#btn-prog-history').classList.toggle('hidden', c.dest.type !== 'relay');
   }
 }
 
@@ -1353,6 +1539,16 @@ function saveRelayClient(code, name) {
   const isNew = editing.isNew; const id = editing.id; const base = editing.updatedAt || 0;
   tp.then(async (token) => {
     if (isNew) {
+      // 登録の前に、選んだフォルダの中に何を作るかを確かめてもらう
+      const info = await relayCall('inspect', { folder: url, settings: payload }, token);
+      const owner = info.owner ? `（持ち主：${info.owner}）` : '';
+      const lines = info.mode === 'new'
+        ? [`「${info.folderName}」${owner}の中に、レシートスキャナー用のフォルダ「${info.boxName}」を作って登録します。`]
+        : info.mode === 'existing'
+          ? [`「${info.folderName}」${owner}の中にある「${info.boxName}」を使って登録します（前の設定を引き継ぎます）。`]
+          : [`「${info.folderName}」${owner}をそのまま使って登録します。`];
+      if (info.linkShared) lines.unshift('⚠ このフォルダは「リンクを知っている全員」が見られる共有になっています。レシート画像が第三者に見られるおそれがあります。Googleドライブで一般的なアクセスを「制限付き」に変えることをおすすめします。', '');
+      if (!confirm(lines.concat('', 'よろしいですか？').join('\n'))) return;
       const r = await relayCall('register', { folder: url, settings: payload }, token);
       await refreshWorkspaces(token);
       const w = r.workspace.settings;
@@ -1412,6 +1608,18 @@ function bind() {
   $('#btn-review-camera').addEventListener('click', () => { const c = selClient(); if (c?.tree.length && !sel.nodeId) show('dest'); else show('camera'); });
   $('#btn-save').addEventListener('click', startSave);
   $('#btn-viewer-close').addEventListener('click', closeViewer);
+  $('#btn-history').addEventListener('click', () => show('history'));
+  $('#btn-history-back').addEventListener('click', () => show('home'));
+  $('#btn-prog-history').addEventListener('click', () => show('history'));
+  $('#btn-viewer-adjust').addEventListener('click', openAdjust);
+  $('#btn-adj-cancel').addEventListener('click', closeAdjust);
+  $('#btn-adj-ok').addEventListener('click', applyAdjust);
+  $('#btn-adj-auto').addEventListener('click', () => { if (adj.auto) { adj.quad = adj.auto.map((q) => q.slice()); drawAdjust(); } });
+  $('#btn-adj-all').addEventListener('click', () => { const W = adj.img.width; const H = adj.img.height; adj.quad = [[0, 0], [W, 0], [W, H], [0, H]]; drawAdjust(); });
+  const ac = $('#adjust-canvas');
+  ac.addEventListener('pointerdown', adjDown); ac.addEventListener('pointermove', adjMove);
+  ac.addEventListener('pointerup', adjUp); ac.addEventListener('pointercancel', adjUp);
+  window.addEventListener('resize', () => { if (adj.img) drawAdjust(); });
   $('#btn-viewer-delete').addEventListener('click', async () => { if (!viewerPhoto) return; await deletePhoto(viewerPhoto.id); closeViewer(); renderReview(); });
   $('#btn-viewer-retake').addEventListener('click', async () => {
     if (!viewerPhoto) return;
