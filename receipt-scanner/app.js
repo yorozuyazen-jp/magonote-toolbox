@@ -8,7 +8,7 @@
  */
 
 // 画面（index.html）とプログラム（app.js）の版がずれていたら（古いキャッシュが残っていたとき）、キャッシュを消して読み込み直す
-const BUILD = '35'; // index.html の data-build と sw.js の版とそろえる
+const BUILD = '36'; // index.html の data-build と sw.js の版とそろえる
 if (document.body.dataset.build !== BUILD) {
   let tried = false; try { tried = sessionStorage.getItem('magonote.rs.reload') === BUILD; sessionStorage.setItem('magonote.rs.reload', BUILD); } catch { /* 続ける */ }
   if (!tried) {
@@ -446,17 +446,31 @@ async function startCamera() {
   $('#cam-count').textContent = shotCount;
   applyCamMode();
 }
-// 書類・通帳・カード明細は、ふだんはスマホ本来のカメラで高画質に撮る（「連続」に切り替えると今までの速い撮り方）
+// 書類・通帳・カード明細は、ふだんはスマホ本来のカメラで高画質に撮る（シャッター音あり）。
+// 「無音（画質制限）」にすると、この画面のカメラの映像から撮る（音は鳴らないが、画質は機種しだい）
 const hqMode = () => camKind !== 'receipt' && !settings.docLive;
 function applyCamMode() {
   const hq = hqMode();
   $('#screen-camera').classList.toggle('hq', hq);
   $('#hq-panel').classList.toggle('hidden', !hq);
-  $('#btn-doc-mode').classList.toggle('hidden', camKind === 'receipt');
-  $('#btn-doc-mode').textContent = settings.docLive ? '撮り方：連続' : '撮り方：高画質';
-  $('#btn-doc-mode').setAttribute('aria-pressed', String(!settings.docLive));
+  $('#mode-switch').classList.toggle('hidden', camKind === 'receipt');
+  $$('#mode-switch button').forEach((b) => b.setAttribute('aria-pressed', String((b.dataset.mode === 'quiet') === Boolean(settings.docLive))));
+  renderQuietNote();
   if (hq) { if (stream) stopCamera(); $('#cam-error').classList.add('hidden'); }
   else if (!stream && currentScreen === 'camera') startStream();
+}
+// 無音で書類を撮るとき、この端末のカメラの映像で細かい字まで読めるかを一言で知らせる
+// 目安：A4を200dpi相当（長辺2,338画素）で残すには、紙が画面の85%ほどに写るとして、映像の長辺がおよそ2,750画素以上要る
+const QUIET_OK_EDGE = 2750;
+function renderQuietNote() {
+  const n = $('#quiet-note');
+  const v = $('#video');
+  const show = camKind !== 'receipt' && settings.docLive && stream && v.videoWidth;
+  n.classList.toggle('hidden', !show);
+  if (!show) return;
+  const ok = Math.max(v.videoWidth, v.videoHeight) >= QUIET_OK_EDGE;
+  n.classList.toggle('ok', ok);
+  n.textContent = ok ? 'この端末なら、無音でも細かい字まで読めます' : 'この端末では、細かい字が読みにくいことがあります。明細や通帳は「高画質」がおすすめです';
 }
 async function startStream() {
   if (!navigator.mediaDevices?.getUserMedia) { showCamError('このブラウザではカメラを使えません。ファイルの取り込みはできます。'); return; }
@@ -474,6 +488,7 @@ async function startStream() {
     resetLive();
     renderAutoButton();
     startLive();
+    renderQuietNote();
     const hint = $('#tap-hint');
     hint.classList.remove('fade');
     setTimeout(() => hint.classList.add('fade'), 3500);
@@ -1999,7 +2014,13 @@ function bind() {
   $('#btn-import').addEventListener('click', (e) => { e.stopPropagation(); $('#inp-import').click(); });
   $('#btn-hq-shoot').addEventListener('click', (e) => { e.stopPropagation(); $('#inp-photo').click(); });
   $('#inp-photo').addEventListener('change', async (e) => { const f = e.target.files?.[0]; e.target.value = ''; await captureHq(f); });
-  $('#btn-doc-mode').addEventListener('click', (e) => { e.stopPropagation(); settings.docLive = !settings.docLive; saveSettings(); applyCamMode(); toast(settings.docLive ? '連続で撮ります（速いかわりに、細かい字は読みにくいことがあります）' : '高画質で撮ります（スマホのカメラが開きます）', 3000); });
+  $$('#mode-switch button').forEach((b) => b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const quiet = b.dataset.mode === 'quiet';
+    if (quiet === Boolean(settings.docLive)) return;
+    settings.docLive = quiet; saveSettings(); applyCamMode();
+    toast(quiet ? '無音で撮ります（この画面のまま、ボタンかタップで1枚ずつ）' : '高画質で撮ります（スマホのカメラが開き、シャッター音が鳴ります）', 3000);
+  }));
   $('#btn-import-big').addEventListener('click', (e) => { e.stopPropagation(); $('#inp-import').click(); });
   // パソコンでは、撮影画面にファイルをドラッグして取り込める
   let dragDepth = 0;
