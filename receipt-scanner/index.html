@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1b1b1b">
+<!-- 通信できる相手を、このサイト・Google・事務所の提出先（Apps Script）だけに限る -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com https://apis.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://accounts.google.com; img-src 'self' data: blob: https://*.googleusercontent.com https://*.gstatic.com https://*.google.com; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://*.googleapis.com https://accounts.google.com http://localhost:*; frame-src https://accounts.google.com https://docs.google.com https://drive.google.com; worker-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'none'">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="referrer" content="strict-origin-when-cross-origin">
@@ -25,7 +27,7 @@
     <p class="login-lead">Googleアカウントでログインすると、あなたが使える事業者（共有された事業者フォルダ）の一覧が出ます。事業者を選んで撮影すると、事務所の提出先がその事業者フォルダへ保存します。分類などの設定は、共有している人全員で共通です。</p>
     <div id="office-box" class="card office-box">
       <p id="office-name" class="office-name"></p>
-      <button id="btn-change-relay" class="mini hidden" type="button">別の事務所にする</button>
+      <button id="btn-change-relay" class="mini hidden" type="button">別の提出先を追加する</button>
       <div id="relay-input" class="hidden">
         <label class="field">提出先のURL
           <input id="inp-relay-url" type="url" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec">
@@ -33,6 +35,10 @@
         <button id="btn-set-relay" class="btn" type="button">この提出先を使う</button>
         <p class="muted small">事務所から届いた招待リンクを開くと、ここは自動で設定されます。</p>
       </div>
+    </div>
+    <div id="profile-box" class="card hidden">
+      <p class="small"><strong>この端末で使っているほかの提出先</strong></p>
+      <ul id="profile-list" class="profile-list"></ul>
     </div>
     <button id="btn-login" class="btn primary big">Googleアカウントでログイン</button>
     <button id="btn-local" class="btn">ログインせずに使う（この端末だけに保存）</button>
@@ -201,6 +207,7 @@
     <h2>事業者</h2>
     <ul id="client-list" class="list"></ul>
     <button id="btn-add-client" class="btn">事業者を追加</button>
+    <p id="add-client-note" class="muted small hidden">事業者の登録は事務所が行います。新しい事業者を使いたいときは、事業者フォルダを事務所のアカウントに共有して、事務所に連絡してください。</p>
     <h2>画像</h2>
     <label class="check"><input type="checkbox" id="chk-crop"> レシートだけを切り出して傾きを直す</label>
     <p class="muted small">黒っぽい無地の下敷きの上で撮ると、うまく切り出せます。見つからなかったときは写真全体を保存し、確認画面に「未切り出し」と表示します。</p>
@@ -271,6 +278,7 @@
     <label class="field">事業者名
       <input id="inp-name" maxlength="40" autocomplete="off" placeholder="株式会社〇〇">
     </label>
+    <p id="name-lock-note" class="muted small hidden">事業者コードと事業者名は、事務所のスタッフだけが変えられます。色と分類は変えられます。</p>
     <div class="field">表示色（撮影中の見分け用）
       <div id="swatches" class="swatches"></div>
     </div>

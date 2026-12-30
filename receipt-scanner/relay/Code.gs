@@ -43,10 +43,12 @@ const README_TEXT = [
   '撮影者と撮影日時は、画像の「説明」欄に記録しています。',
   '',
   '■ お願い',
-  '・分類のフォルダは、アプリの設定から作ってください（ドライブで作ったフォルダは、アプリの分類には出てきません）。',
+  '・分類のフォルダは、アプリの設定から作ってください（ドライブで作ったフォルダは、アプリの分類には出てきません）。アプリで分類の名前を変えると、ここのフォルダ名も自動で変わります。',
   '・画像の整理（移動・削除）は自由にしてかまいませんが、「設定ファイル（削除NG）」の中身は触らないでください。',
 ].join('\n');
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+// 1人が1日に送れる枚数（知らない人に容量を使われないための上限。日本時間で日付が変わると戻る）
+const DAILY_LIMIT = 500;
 // 以前の方式の事業者フォルダの名前（「孫の手ツールボックス（A社）」）。これは今もそのまま使える
 const WORKSPACE_NAME = /^孫の手ツールボックス\s*[（(].+[）)]\s*$/;
 // 今の方式：共有フォルダ（名前は自由）の中に、提出先が「mgnt_tbox_事業者コード_事業者名」フォルダを作り、印を付ける。
@@ -65,7 +67,7 @@ function doGet() {
   checkOwner_();
   const o = office_();
   // 設置したアカウントも返す（アプリの確認画面に出し、偽の提出先と見分けられるようにする）
-  return out_({ ok: true, app: 'magonote-relay', tool: 'receipt-scanner', version: 8, office: o.name, configured: Boolean(o.name), owner: ownerEmail_(), issues: setupIssues_() });
+  return out_({ ok: true, app: 'magonote-relay', tool: 'receipt-scanner', version: 10, office: o.name, configured: Boolean(o.name), owner: ownerEmail_(), issues: setupIssues_() });
 }
 
 function doPost(e) {
@@ -387,7 +389,9 @@ function ownerOf_(folder) {
   try { const o = folder.getOwner(); return o ? o.getEmail() : ''; } catch (e) { return ''; }
 }
 // 登録の前に、選んだフォルダがどう扱われるかを調べる（アプリの確認画面に出す）
+const STAFF_ONLY_REGISTER = '事業者の登録は、事務所のスタッフが行います。フォルダを事務所のアカウントに共有したら、事務所に連絡してください';
 function inspect_(req, user) {
+  if (!user.staff) fail_(STAFF_ONLY_REGISTER, 'forbidden');
   const id = folderIdFrom_(req.folder);
   const f = getFolder_(id);
   if (roleOn_(id, user) !== 'editor') fail_('このフォルダの編集者ではないため登録できません', 'forbidden');
@@ -398,6 +402,7 @@ function inspect_(req, user) {
   return Object.assign(info, { mode: 'new', boxName: boxName_(cleanSettings_(req.settings || {})) });
 }
 function register_(req, user) {
+  if (!user.staff) fail_(STAFF_ONLY_REGISTER, 'forbidden');
   const id = folderIdFrom_(req.folder);
   const picked = getFolder_(id);
   if (roleOn_(id, user) !== 'editor') fail_('このフォルダの編集者ではないため登録できません', 'forbidden');
@@ -499,13 +504,88 @@ function saveSettings_(req, user) {
     // ほかの人が先に変更していたら、上書きせずに知らせる
     if (cur.updatedAt && Number(req.baseUpdatedAt || 0) !== cur.updatedAt) fail_('ほかの人が先にこの事業者の設定を変更しました。最新の設定を読み込みます', 'conflict', { settings: cur });
     const s = cleanSettings_(req.settings || {});
+    // 事業者コード・名前を変えられるのは事務所スタッフだけ（色・分類は事業者の人も変えられる）
+    if (!user.staff && cur.updatedAt && (s.code !== cur.code || s.name !== cur.name)) fail_('事業者コードと事業者名は、事務所のスタッフだけが変えられます', 'forbidden');
     s.updatedAt = Math.max(Date.now(), cur.updatedAt + 1); s.updatedBy = user.email;
+    // 分類の名前を変えた・別の分類の中へ移したときは、ドライブのフォルダも同じように付け直す（削除したときはフォルダを残す）
+    const notes = syncCategoryFolders_(ws.tool, cur.tree || [], s.tree || []);
     writeSettings_(ws.tool, s);
+    if (notes.length) s.folderNotes = notes;
     // 今の方式の箱は、事業者コード・名前が変わったらフォルダ名も付け直す
     const nm = boxName_(s);
     if (ws.root.getName().indexOf(BOX_PREFIX) === 0 && ws.root.getName() !== nm) { try { ws.root.setName(nm); } catch (e) { /* 名前を変えられなくても保存は続ける */ } }
     return s;
   });
+}
+
+// 分類の木から、各分類の「名前」「親」「上からの名前の並び」を作る
+function treeIndex_(tree) {
+  const idx = {};
+  (function walk(nodes, parent, path) {
+    (nodes || []).forEach(function (n) {
+      const p = path.concat([cleanName_(n.name, 60) || '_']);
+      idx[n.id] = { name: p[p.length - 1], parent: parent, path: p };
+      walk(n.children, n.id, p);
+    });
+  })(tree, null, []);
+  return idx;
+}
+function findPath_(base, segs) {
+  let f = base;
+  for (let i = 0; i < segs.length; i++) { f = childFolder_(f, segs[i], false); if (!f) return null; }
+  return f;
+}
+function syncCategoryFolders_(tool, oldTree, newTree) {
+  const notes = [];
+  const data = childFolder_(tool, DATA_DIR, false);
+  if (!data) return notes;
+  const before = treeIndex_(oldTree); const after = treeIndex_(newTree);
+  // 変える前に、各分類のフォルダをつかんでおく（フォルダはIDで扱うので、親の名前が変わっても見失わない）
+  const folders = {};
+  Object.keys(before).forEach(function (id) { folders[id] = findPath_(data, before[id].path); });
+  const changed = Object.keys(after).filter(function (id) {
+    const o = before[id]; const n = after[id];
+    return o && folders[id] && (o.name !== n.name || o.parent !== n.parent);
+  }).sort(function (a, b) { return after[a].path.length - after[b].path.length; });
+  // 新しく作った分類と同じ名前のフォルダが、すでにドライブに残っていないか（前に消した分類のフォルダに画像が混ざらないように）
+  Object.keys(after).forEach(function (id) {
+    if (before[id]) return;
+    const n = after[id];
+    const parentFolder = !n.parent ? data : (before[n.parent] && after[n.parent] && before[n.parent].path.join('/') === after[n.parent].path.join('/') ? folders[n.parent] : null);
+    if (parentFolder && childFolder_(parentFolder, n.name, false)) fail_('ドライブの「スキャンデータ › ' + n.path.join(' › ') + '」に、同じ名前のフォルダがすでにあります（前に消した分類のフォルダなど）。中の画像が混ざらないよう、別の名前にするか、ドライブで古いフォルダの名前を変えてから、もう一度保存してください', 'bad-request');
+  });
+  if (!changed.length) return notes;
+  // 0) 付け直し先に、分類と関係ない同じ名前のフォルダ（前に消した分類のフォルダなど）があれば、何も変えずに知らせる
+  const moving = {}; changed.forEach(function (id) { moving[folders[id].getId()] = true; });
+  changed.forEach(function (id) {
+    const n = after[id];
+    const parentChanged = n.parent && changed.indexOf(n.parent) >= 0;
+    const destParent = !n.parent ? data : (!parentChanged ? folders[n.parent] : null);
+    if (!destParent) return;
+    const clash = childFolder_(destParent, n.name, false);
+    if (clash && !moving[clash.getId()]) fail_('ドライブの「スキャンデータ › ' + n.path.join(' › ') + '」に、同じ名前のフォルダがすでにあります（前に消した分類のフォルダなど）。中の画像が混ざらないよう、別の名前にするか、ドライブで古いフォルダの名前を変えてから、もう一度保存してください', 'bad-request');
+  });
+  // 1) いったん仮の名前にする（「現金」と「カード」の入れ替えなど、名前がぶつからないように）
+  changed.forEach(function (id) { try { folders[id].setName('__付け直し中_' + id); } catch (e) { /* 次で扱う */ } });
+  // 2) 上の階層から順に、新しい場所・新しい名前にする
+  changed.forEach(function (id) {
+    const o = before[id]; const n = after[id]; const f = folders[id];
+    try {
+      const destParent = n.parent ? (folders[n.parent] || folderPath_(data, after[n.parent].path)) : data;
+      if (!folders[n.parent] && n.parent) folders[n.parent] = destParent;
+      const clash = childFolder_(destParent, n.name, false);
+      if (clash && clash.getId() !== f.getId()) {
+        // 同じ名前のフォルダがすでにある：混ざらないよう、元の場所・元の名前（使えなければ印付き）に戻す
+        notes.push('ドライブに「' + n.path.join(' › ') + '」という名前のフォルダがすでにあるため、「' + o.path.join(' › ') + '」のフォルダは付け直していません');
+        const back = childFolder_(f.getParents().next(), o.name, false) ? o.name + '（旧）' : o.name;
+        f.setName(back);
+        return;
+      }
+      if (o.parent !== n.parent) f.moveTo(destParent);
+      f.setName(n.name);
+    } catch (e) { notes.push('「' + o.path.join(' › ') + '」のフォルダを付け直せませんでした'); }
+  });
+  return notes;
 }
 
 // ================================================================ 画像の保存
@@ -534,6 +614,9 @@ function upload_(req, user) {
   return lock_(function () {
     const again = dupKey && cache_().get(dupKey); // 待っている間に、同じ画像の保存が終わっていた
     if (again) { try { const r = JSON.parse(again); if (!DriveApp.getFileById(r.id).isTrashed()) return Object.assign(r, { dup: true }); } catch (e) { /* 保存し直す */ } }
+    // 1日の上限（元画像は数えない）
+    const quota = req.keepName ? null : dailyCount_(user.email);
+    if (quota && quota.count >= DAILY_LIMIT) fail_('今日送れる枚数の上限（' + DAILY_LIMIT + '枚）に達しました。撮った画像はスマホに残っているので、明日もう一度「保存する」を押してください', 'quota');
     // 同時に保存しても同じ名前のフォルダが二重にならないよう、フォルダ作りとファイル名の決定は順番に行う
     let folder = ws.tool;
     segs.forEach(function (s) {
@@ -554,9 +637,24 @@ function upload_(req, user) {
     const taken = req.takenAt ? Utilities.formatDate(new Date(Number(req.takenAt)), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm:ss') : '';
     file.setDescription('撮影者: ' + user.email + (taken ? '\n撮影日時: ' + taken : '') + '\nレシートスキャナー（孫の手ツールボックス）で保存');
     const result = { id: file.getId(), name: name, path: [TOOL_FOLDER].concat(segs).join('/'), at: Date.now() };
+    if (quota) { quota.add(); result.remaining = DAILY_LIMIT - quota.count - 1; }
     if (dupKey) cache_().put(dupKey, JSON.stringify(result), 21600);
     return result;
   });
+}
+
+// ================================================================ 1日に送れる枚数
+function dailyCount_(email) {
+  const p = PropertiesService.getScriptProperties();
+  const day = String(new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10)); // 日本時間の日付
+  // 日付が変わったら、前の日の記録を片付ける
+  if (p.getProperty('q-day') !== day) {
+    p.getKeys().forEach(function (k) { if (k.indexOf('q:') === 0) p.deleteProperty(k); });
+    p.setProperty('q-day', day);
+  }
+  const key = 'q:' + email;
+  const count = Number(p.getProperty(key) || 0);
+  return { count: count, add: function () { p.setProperty(key, String(count + 1)); } };
 }
 
 // ================================================================ 通し番号（事業者ごと・撮影した月ごと）

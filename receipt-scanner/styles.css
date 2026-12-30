@@ -236,3 +236,7 @@ a { color: var(--ai); }
 .bar:not(.client-bar) { border-bottom: 3px solid var(--ai); }
 .history .h-item .btn { width: auto; flex: none; margin: 0; }
 input[type=checkbox], input[type=radio] { accent-color: var(--ai); }
+.profile-list { list-style: none; padding: 0; margin: 6px 0 0; }
+.profile-list li { margin-bottom: 10px; }
+.profile-list .btn { margin: 0 0 4px; font-size: 14px; }
+.field input:disabled { background: #eeeeec; color: var(--muted); }

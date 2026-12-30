@@ -160,22 +160,25 @@ async function listSent() {
   const db = await dbReady; const all = await reqResult(db.transaction(SENT).objectStore(SENT).getAll());
   const old = all.filter((r) => Date.now() - r.sentAt > 7 * 86400e3);
   if (old.length) { const t = db.transaction(SENT, 'readwrite'); old.forEach((r) => t.objectStore(SENT).delete(r.fileId)); await txDone(t); }
-  return all.filter((r) => Date.now() - r.sentAt <= 7 * 86400e3).sort((a, b) => b.sentAt - a.sentAt);
+  return all.filter((r) => Date.now() - r.sentAt <= 7 * 86400e3).filter(mineRelay).sort((a, b) => b.sentAt - a.sentAt);
 }
 async function clearSent() { const db = await dbReady; const t = db.transaction(SENT, 'readwrite'); t.objectStore(SENT).clear(); return txDone(t); }
 async function putPhoto(p) { const db = await dbReady; const t = db.transaction(STORE, 'readwrite'); t.objectStore(STORE).put(p); return txDone(t); }
 async function deletePhoto(id) { const db = await dbReady; const t = db.transaction(STORE, 'readwrite'); t.objectStore(STORE).delete(id); return txDone(t); }
+// いまの提出先（ログインせずに使うときは ''）。写真と送信履歴は、撮った・送ったときの提出先の分だけを見せる
+const activeRelayKey = () => (isRelayMode() ? settings.relayUrl : '');
+const mineRelay = (x) => (x.relay ? x.relay === activeRelayKey() : true);
 async function listPhotos(clientId, ym) {
   const db = await dbReady;
   const rows = await reqResult(db.transaction(STORE).objectStore(STORE).index('byClientYm').getAll([clientId, ym]));
   rows.forEach((r) => { if (r.nodeId === undefined) r.nodeId = null; });
-  return rows.sort((a, b) => a.takenAt - b.takenAt);
+  return rows.filter(mineRelay).sort((a, b) => a.takenAt - b.takenAt);
 }
 async function allPhotosMeta() {
   // 件数の集計用（画像本体は使わない）
   const db = await dbReady;
   const rows = await reqResult(db.transaction(STORE).objectStore(STORE).getAll());
-  return rows.map((r) => ({ id: r.id, clientId: r.clientId, ym: r.ym, nodeId: r.nodeId ?? null }));
+  return rows.filter(mineRelay).map((r) => ({ id: r.id, clientId: r.clientId, ym: r.ym, nodeId: r.nodeId ?? null }));
 }
 async function deletePhotosOfClient(clientId) {
   const db = await dbReady; const t = db.transaction(STORE, 'readwrite'); const st = t.objectStore(STORE);
@@ -213,7 +216,10 @@ async function renderHome() {
   }
   const has = settings.clients.length > 0;
   $('#home-empty').classList.toggle('hidden', has);
-  $('#home-empty-text').textContent = isRelayMode()
+  $('#btn-first-client').classList.toggle('hidden', isRelayMode() && !settings.account?.staff);
+  $('#home-empty-text').textContent = isRelayMode() && !settings.account?.staff
+    ? 'あなたが使える事業者がまだありません。事業者の登録は事務所が行います。事業者フォルダを事務所のアカウントに共有したら、事務所に連絡してください。'
+    : isRelayMode()
     ? 'あなたが使える事業者がまだありません。事業者フォルダのURLを登録するか、事務所や事業者からフォルダを共有してもらってから「一覧を更新」を押してください。'
     : 'まず事業者を登録してください。';
   fillYmSelect($('#inp-ym'), ym);
@@ -438,7 +444,7 @@ async function capture() {
       } catch (e) { cropError = e?.message || String(e); console.warn(e); continue; }
       const blob = await toJpeg(cv);
       if (!blob) throw new Error('画像を作れませんでした');
-      await putPhoto({ id: uid(), clientId: c.id, nodeId: sel.nodeId, ym, takenAt: takenAt + i, blob, original: i === 0 ? original : null, cropped: Boolean(pieces[i]),
+      await putPhoto({ id: uid(), relay: activeRelayKey(), clientId: c.id, nodeId: sel.nodeId, ym, takenAt: takenAt + i, blob, original: i === 0 ? original : null, cropped: Boolean(pieces[i]),
         groupId, part: groupId ? i + 1 : undefined, parts: groupId ? pieces.length : undefined, autoRot: pieces[i] && rot ? rot : 0, userRot: 0, outRot: pieces[i] && rot ? rot : 0,
         src, srcW, srcH, quad: pieces[i] ? pieces[i].map((pt) => [pt[0] * k, pt[1] * k]) : null, w: cv.width, h: cv.height });
       outSize = outSize || `${cv.width}×${cv.height}`;
@@ -895,22 +901,46 @@ function issuesMessage(list) {
   return '提出先の設置に問題があります（設置した人が直してください）：\n' + list.map((k) => '・' + (ISSUE_TEXT[k] || k)).join('\n');
 }
 // 提出先を設定する（招待リンク・ログイン画面から）。ほかの事務所から切り替えるときは端末の一覧を消す
+// 1台のスマホで複数の提出先を使う：提出先ごとに、事務所名・ログインしたアカウント・事業者一覧を分けて覚える
+const PROFILE_KEYS = ['relayUrl', 'officeName', 'relayOwner', 'account', 'clients', 'relayAt', 'mode'];
+function saveProfile() {
+  if (!settings.relayUrl) return;
+  settings.profiles = settings.profiles || {};
+  const snap = {}; PROFILE_KEYS.forEach((k) => { snap[k] = settings[k]; });
+  settings.profiles[settings.relayUrl] = snap;
+}
+function profileList() { saveProfile(); return Object.values(settings.profiles || {}).sort((a, b) => (a.officeName || '').localeCompare(b.officeName || '', 'ja')); }
+// 提出先を切り替える（覚えている提出先なら、一覧もアカウントもそのまま戻る）
+function activateProfile(url, info) {
+  saveProfile();
+  const p = (settings.profiles || {})[url];
+  PROFILE_KEYS.forEach((k) => { settings[k] = p ? p[k] : undefined; });
+  settings.relayUrl = url;
+  if (!p) { settings.clients = []; settings.account = null; settings.mode = undefined; settings.relayAt = 0; } // 新しい提出先は、ログインしてから使う
+  if (info) { settings.officeName = info.office || settings.officeName || ''; settings.relayOwner = info.owner || settings.relayOwner || ''; }
+  settings.clients = settings.clients || [];
+  gTokens.delete(RELAY); // ログインの続きは、切り替えた提出先のアカウントで
+  sel.clientId = null; sel.nodeId = null; sel.stack = [];
+  saveProfile(); persist();
+}
 async function setRelay(u) {
   u = String(u || '').trim();
   if (!validRelayUrl(u)) throw new Error('提出先のURLは「https://script.google.com/macros/s/…/exec」の形です。事務所から届いた招待リンクかURLを確認してください');
-  if (u === relayUrl()) return true;
+  if (u === settings.relayUrl) return true;
+  const known = (settings.profiles || {})[u];
+  if (known) { // 覚えている提出先：そのまま切り替える
+    if (!confirm(`提出先を「${known.officeName || '事務所'}」に切り替えますか？\nいまの提出先の一覧と未保存の画像は、この端末に残ります。`)) return false;
+    activateProfile(u); return true;
+  }
   const info = await relayInfo(u);
   if (info.issues && info.issues.length) toast(issuesMessage(info.issues), 9000);
   const office = info.office || '（まだ事務所名が決まっていない提出先）';
-  const switching = Boolean(settings.relayUrl && settings.account);
-  const msg = [`提出先を「${office}」にします。`];
+  const msg = [`提出先「${office}」を追加します。`];
   if (info.owner) msg.push(`設置したアカウント：${info.owner}`);
   msg.push('', '撮影した画像は、この提出先を通して事業者フォルダに保存されます。', '※ 事務所から直接届いた招待リンクか確かめてください。心当たりのない提出先にはつながないでください。');
-  if (switching) msg.push(`\n※ いまの事務所（${settings.officeName || '不明'}）の一覧と、まだ保存していない画像はこの端末から消えます。`);
+  if (settings.relayUrl) msg.push(`\n※ いまの提出先（${settings.officeName || '事務所'}）の一覧と未保存の画像は、この端末に残ります。あとで切り替えて使えます。`);
   if (!confirm(msg.join('\n') + '\n\nよろしいですか？')) return false;
-  if (switching) { revokeAll(); await clearDeviceData(); }
-  settings.relayUrl = u; settings.officeName = info.office || ''; settings.relayOwner = info.owner || '';
-  persist();
+  activateProfile(u, info);
   return true;
 }
 const isRelayMode = () => settings.mode === 'relay' && relayOn();
@@ -962,7 +992,7 @@ async function refreshWorkspaces(token) {
   const j = await relayCall('list', {}, token);
   settings.clients = j.workspaces.map(wsToClient);
   settings.relayAt = Date.now();
-  persist();
+  saveProfile(); persist();
 }
 // 事業者の一覧を提出先から読み直す（ボタンから）
 function refreshFlow() {
@@ -1001,8 +1031,10 @@ function renderAccountBar() {
   if (!bar) return;
   const btn = (label, fn) => { const b = el('button', { type: 'button', className: 'mini', textContent: label }); b.addEventListener('click', fn); return b; };
   if (isRelayMode() && settings.account) {
+    const many = profileList().length > 1;
     bar.replaceChildren(
-      el('div', { className: 'acc' }, el('strong', { textContent: settings.account.email }), el('small', { textContent: relayText() })),
+      el('div', { className: 'acc' }, el('strong', { textContent: `提出先：${settings.officeName || '事務所'}` }), el('small', { textContent: `${settings.account.email}　${relayText()}` })),
+      ...(many ? [btn('提出先を切替', switchOffice)] : []),
       btn(relayBusy ? '更新中…' : '一覧を更新', refreshFlow));
   } else {
     bar.replaceChildren(el('div', { className: 'acc' }, el('small', { textContent: 'この端末だけに保存しています' })),
@@ -1012,6 +1044,15 @@ function renderAccountBar() {
 // ログイン画面：どの事務所の提出先につながるかを表示（未設定ならURLを入れてもらう）
 function renderLogin() {
   const has = relayOn();
+  const list = profileList().filter((p) => p.relayUrl !== settings.relayUrl);
+  $('#profile-box').classList.toggle('hidden', !list.length);
+  $('#profile-list').replaceChildren(...list.map((p) => {
+    const go = el('button', { className: 'btn', textContent: `提出先：${p.officeName || '事務所'}${p.account ? `（${p.account.email}）` : ''} に切り替える` });
+    go.addEventListener('click', () => switchToProfile(p.relayUrl));
+    const rm = el('button', { className: 'mini', textContent: 'この端末から外す' });
+    rm.addEventListener('click', () => forgetProfile(p.relayUrl));
+    return el('li', {}, go, rm);
+  }));
   $('#office-name').textContent = has ? `提出先：${settings.officeName || CFG.officeName || '（初期設定前）'}` : 'まず、事務所の提出先を設定してください';
   $('#relay-input').classList.toggle('hidden', has && !relayEditing);
   $('#btn-change-relay').classList.toggle('hidden', !has || relayEditing);
@@ -1031,10 +1072,28 @@ async function copyInvite() {
   const link = inviteLink();
   try { await navigator.clipboard.writeText(link); toast('招待リンクをコピーしました。スタッフや事業者に送ってください', 4000); } catch { prompt('この招待リンクをコピーして送ってください', link); }
 }
-async function switchOffice() {
-  if (!confirm('提出先を切り替えます。この端末から、いまの事務所の一覧とまだ保存していない画像を消して、ログイン画面に戻ります。よろしいですか？')) return;
-  revokeAll(); await clearDeviceData();
-  relayEditing = true; show('login');
+function switchOffice() { relayEditing = false; show('login'); }
+// 覚えている提出先に切り替える（ログイン画面・事業者選択画面から）
+function switchToProfile(url) {
+  if (url === settings.relayUrl) { show(settings.account ? 'home' : 'login'); return; }
+  activateProfile(url);
+  toast(`提出先：${settings.officeName || '事務所'} に切り替えました`);
+  show(settings.account ? 'home' : 'login');
+}
+// この端末から提出先を外す（その提出先の未保存の画像と送信履歴も消す）
+async function forgetProfile(url) {
+  const p = (settings.profiles || {})[url]; if (!p) return;
+  const db = await dbReady;
+  const photos = (await reqResult(db.transaction(STORE).objectStore(STORE).getAll())).filter((x) => x.relay === url);
+  if (!confirm(`提出先「${p.officeName || '事務所'}」をこの端末から外します。${photos.length ? `\n※ この提出先のまだ保存していない画像 ${photos.length} 枚も消えます。` : ''}\n（事業者フォルダと保存済みの画像はそのまま残ります）`)) return;
+  const t = db.transaction([STORE, SENT], 'readwrite');
+  photos.forEach((x) => t.objectStore(STORE).delete(x.id));
+  (await reqResult(t.objectStore(SENT).getAll())).filter((x) => x.relay === url).forEach((x) => t.objectStore(SENT).delete(x.fileId));
+  await txDone(t);
+  delete settings.profiles[url];
+  if (settings.relayUrl === url) { PROFILE_KEYS.forEach((k) => { settings[k] = undefined; }); settings.clients = []; settings.mode = 'local'; }
+  persist(); renderLogin();
+  toast('この端末から外しました');
 }
 // 起動時：招待リンク（?relay=…）で開かれたら提出先を設定する
 async function applyInviteFromUrl() {
@@ -1055,8 +1114,7 @@ function loginFlow() {
     if (!me.email) throw new Error('提出先から正しい返事がありませんでした。提出先のURLと、提出先が最新のものか確かめてください');
     if (me.issues && me.issues.length && !me.configured) throw new Error(issuesMessage(me.issues));
     if (settings.account && settings.account.email !== me.email) {
-      if (!confirm(`別のアカウント（${me.email}）でログインしました。\nこの端末の一覧と未保存の画像（${settings.account.email} のもの）を消して切り替えますか？`)) { gTokens.delete(RELAY); msg.textContent = ''; return; }
-      const keep = gTokens.get(RELAY); await clearDeviceData(); gTokens.set(RELAY, keep);
+      if (!confirm(`別のアカウント（${me.email}）でログインしました。\nこの提出先での ${settings.account.email} を ${me.email} に切り替えますか？（未保存の画像は残ります）`)) { gTokens.delete(RELAY); msg.textContent = ''; return; }
     } else if (settings.mode !== 'relay' && settings.clients.length) {
       if (!confirm('ログインすると、事業者の一覧は事務所の提出先に登録されたものに切り替わります。\nこの端末だけで登録していた事業者は使えなくなります（先に「設定を書き出す」で残せます）。続けますか？')) { gTokens.delete(RELAY); msg.textContent = ''; return; }
     }
@@ -1064,6 +1122,7 @@ function loginFlow() {
     settings.account = { email: me.email, staff: Boolean(me.staff), owner: Boolean(me.owner) };
     settings.mode = 'relay';
     if (me.office) settings.officeName = me.office;
+    saveProfile();
     officeStaff = me.officeStaff || [];
     await refreshWorkspaces(token);
     msg.textContent = '';
@@ -1116,14 +1175,19 @@ async function clearDeviceData() {
   settings = loadSettings();
 }
 async function logout() {
-  const pending = (await allPhotosMeta()).length;
-  const msg = ['ログアウトします。', 'この端末から事業者の一覧を消します（事業者フォルダと保存済みの画像はそのまま残ります）。'];
-  if (pending) msg.push(`※ まだ保存していない画像 ${pending} 枚も消えます。`);
+  const url = settings.relayUrl;
+  const db = await dbReady;
+  const photos = (await reqResult(db.transaction(STORE).objectStore(STORE).getAll())).filter((x) => x.relay === url || (!x.relay && isRelayMode()));
+  const msg = ['ログアウトします。', `この端末から、提出先「${settings.officeName || '事務所'}」の事業者の一覧と送信履歴を消します（事業者フォルダと保存済みの画像はそのまま残ります）。`];
+  if (photos.length) msg.push(`※ まだ保存していない画像 ${photos.length} 枚も消えます。`);
   if (!confirm(msg.join('\n'))) return;
   revokeAll();
-  const keep = { relayUrl: settings.relayUrl, officeName: settings.officeName };
-  await clearDeviceData();
-  Object.assign(settings, keep); persist();
+  const t = db.transaction([STORE, SENT], 'readwrite');
+  photos.forEach((x) => t.objectStore(STORE).delete(x.id));
+  (await reqResult(t.objectStore(SENT).getAll())).filter((x) => x.relay === url).forEach((x) => t.objectStore(SENT).delete(x.fileId));
+  await txDone(t);
+  settings.account = null; settings.clients = []; settings.relayAt = 0;
+  saveProfile(); persist();
   show('login');
   toast('ログアウトしました');
 }
@@ -1297,12 +1361,13 @@ const adapters = {
           let orig = null;
           if (p.original) orig = await relayCallRetry('upload', { ws: c.id, ym, path, name: origName(main.name), keepName: true, mime: 'image/jpeg', takenAt: p.takenAt, pid: `${p.id}:orig`, data: await blobToBase64(p.original) }, token, wait);
           // 送信履歴に残す（保存できたかの確認と、24時間以内の取り消し用）
-          await putSent({ fileId: main.id, origId: orig?.id || null, ws: c.id, code: c.code, clientName: c.name, place: pathLabel(c, p.nodeId), ym,
+          if (typeof main.remaining === 'number' && main.remaining <= 50) ui.note(`今日はあと ${main.remaining} 枚送れます（1日 500 枚まで）`);
+          await putSent({ fileId: main.id, origId: orig?.id || null, relay: settings.relayUrl, ws: c.id, code: c.code, clientName: c.name, place: pathLabel(c, p.nodeId), ym,
             name: main.name, path: main.path, sentAt: Date.now(), takenAt: p.takenAt, thumb: await thumbOf(p.blob), status: 'sent', by: settings.account?.email || '' });
           await deletePhoto(p.id); ui.done(p);
         } catch (e) {
           ui.fail(p, e);
-          if (['auth', 'forbidden', 'not-found', 'setup'].includes(e.code)) return;
+          if (['auth', 'forbidden', 'not-found', 'setup', 'quota'].includes(e.code)) return;
         }
       }
     },
@@ -1417,6 +1482,8 @@ async function startSave() {
 
 // ================================================================ 設定
 function renderSettings() {
+  $('#btn-add-client').classList.toggle('hidden', isRelayMode() && !settings.account?.staff);
+  $('#add-client-note').classList.toggle('hidden', !(isRelayMode() && !settings.account?.staff));
   $('#client-list').replaceChildren(...settings.clients.map((c) => {
     const info = el('div', {}, el('span', { textContent: `${c.code} ${c.name}` }), el('small', { textContent: `${destText(c)}／分類 ${leaves(c).length}件` }));
     info.style.borderLeft = `6px solid ${c.color}`; info.style.paddingLeft = '8px';
@@ -1486,6 +1553,10 @@ function openClient(id) {
   $('#btn-client-delete').textContent = relay ? '登録を解除' : '削除';
   $('#btn-client-delete').classList.toggle('hidden', editing.isNew || (relay && !settings.account?.staff));
   $('#btn-client-save').textContent = relay && editing.isNew ? '登録' : '保存';
+  // 事業者コード・名前を変えられるのは事務所スタッフだけ（色・分類は事業者の人も変えられる）
+  const lockName = relay && !editing.isNew && !settings.account?.staff;
+  $('#inp-code').disabled = lockName; $('#inp-name').disabled = lockName;
+  $('#name-lock-note').classList.toggle('hidden', !lockName);
   const others = settings.clients.filter((c) => c.id !== editing.id && c.tree.length);
   $('#sel-copy-tree').replaceChildren(el('option', { value: '', textContent: others.length ? '選んでください' : '（コピーできる事業者がありません）' }),
     ...others.map((c) => el('option', { value: c.id, textContent: `${c.code} ${c.name}（分類 ${leaves(c).length}件）` })));
@@ -1610,8 +1681,10 @@ function saveRelayClient(code, name) {
       else toast(`${code} ${name} を登録しました`);
     } else {
       try {
-        await relayCall('saveSettings', { ws: id, settings: payload, baseUpdatedAt: base }, token);
-        toast(`${code} ${name} を保存しました（共有している全員に反映されます）`, 4000);
+        const r = await relayCall('saveSettings', { ws: id, settings: payload, baseUpdatedAt: base }, token);
+        const notes = r.settings?.folderNotes || [];
+        if (notes.length) alert(`${code} ${name} を保存しました。\n\n${notes.join('\n')}`);
+        else toast(`${code} ${name} を保存しました（共有している全員に反映されます。分類の名前を変えたときは、ドライブのフォルダ名も付け直しています）`, 4500);
       } catch (e) {
         if (e.code !== 'conflict') throw e;
         alert(`${e.message}\n（いま入力した内容は保存されていません。最新の設定を確認してから、もう一度変更してください）`);
@@ -1619,7 +1692,7 @@ function saveRelayClient(code, name) {
       await refreshWorkspaces(token);
     }
     editing = null; show('settings');
-  }).catch((e) => toast(e.message, 6000)).finally(() => { btn.disabled = false; });
+  }).catch((e) => { if (e.message.length > 60) alert(e.message); else toast(e.message, 6000); }).finally(() => { btn.disabled = false; });
 }
 async function deleteClient() {
   if (isRelayMode()) {
