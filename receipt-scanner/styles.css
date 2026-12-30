@@ -267,3 +267,11 @@ input[type=checkbox], input[type=radio] { accent-color: var(--ai); }
 .tree .row button.kind-chip { width: auto; height: auto; flex: none; padding: 4px 8px; margin-right: 2px; font-size: 12px; border-radius: 10px; background: #fff; color: var(--muted); border: 1px solid var(--line); white-space: nowrap; }
 .tree .row button.kind-chip.k-bank, .tree .row button.kind-chip.k-card, .tree .row button.kind-chip.k-doc { background: var(--ai); color: #fff; border-color: var(--ai); }
 .grid em.kindtag { position: absolute; left: 4px; right: 4px; bottom: 4px; background: rgba(30,74,115,.92); color: #fff; font-size: 11px; font-style: normal; padding: 2px 4px; border-radius: 4px; text-align: center; }
+
+/* カメラが使えないとき・ドラッグで取り込み */
+.cam-error { z-index: 3; }
+.cam-error p { margin: 0 0 12px; }
+.cam-error .btn { width: auto; display: inline-block; margin: 4px 0 12px; padding: 12px 22px; }
+.cam-error .small { font-size: 13px; opacity: .85; margin: 0; }
+.drop-zone { position: absolute; inset: 0; z-index: 6; background: rgba(30,74,115,.55); display: flex; align-items: center; justify-content: center; pointer-events: none; }
+.drop-zone div { border: 3px dashed #fff; border-radius: 16px; padding: 40px 60px; color: #fff; font-size: 22px; font-weight: 700; }

@@ -52,8 +52,10 @@ const KIND_LETTERS = ['R', 'B', 'C', 'D'];
 // 保存できる形式（取り込んだファイルも、元の形式のまま保存する）
 const FILE_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'application/pdf': 'pdf', 'text/csv': 'csv' };
 // 1人が1日に送れる枚数（知らない人に容量を使われないための上限。日本時間で日付が変わると戻る）
-const DAILY_LIMIT = 500;        // 1人1日に送れる枚数（お客様など）
+const DAILY_LIMIT = 500;        // 1人1日に送れる件数（お客様など）
 const STAFF_DAILY_LIMIT = 3000; // 事務所スタッフの上限（月初のまとめ撮りなど）
+const DAILY_BYTES = 500 * 1024 * 1024;        // 1人1日に送れる大きさ（お客様など）：500MB
+const STAFF_DAILY_BYTES = 3 * 1024 * 1024 * 1024; // 事務所スタッフ：3GB
 // 以前の方式の事業者フォルダの名前（「孫の手ツールボックス（A社）」）。これは今もそのまま使える
 const WORKSPACE_NAME = /^孫の手ツールボックス\s*[（(].+[）)]\s*$/;
 // 今の方式：共有フォルダ（名前は自由）の中に、提出先が「mgnt_tbox_事業者コード_事業者名」フォルダを作り、印を付ける。
@@ -72,7 +74,7 @@ function doGet() {
   checkOwner_();
   const o = office_();
   // 設置したアカウントも返す（アプリの確認画面に出し、偽の提出先と見分けられるようにする）
-  return out_({ ok: true, app: 'magonote-relay', tool: 'receipt-scanner', version: 12, office: o.name, configured: Boolean(o.name), owner: ownerEmail_(), issues: setupIssues_() });
+  return out_({ ok: true, app: 'magonote-relay', tool: 'receipt-scanner', version: 13, office: o.name, configured: Boolean(o.name), owner: ownerEmail_(), issues: setupIssues_() });
 }
 
 function doPost(e) {
@@ -614,6 +616,8 @@ function upload_(req, user) {
   const bytes = Utilities.base64Decode(String(req.data || ''));
   if (!bytes.length) fail_('ファイルが空です', 'bad-request');
   if (bytes.length > MAX_UPLOAD_BYTES) fail_('ファイルが大きすぎます（1つ15MBまで）', 'bad-request');
+  // 名前だけでなく中身も、本当にその形式かを確かめる（別のファイルを .pdf などと偽って入れられないように）
+  if (!looksLike_(bytes, mime)) fail_('ファイルの中身が' + ext.toUpperCase() + 'ではないため、保存できません', 'bad-request');
   // 二重保存の防止：同じ画像（アプリが付けた番号）がすでに保存済みなら、保存し直さずに前の結果を返す
   const pid = String(req.pid || '').slice(0, 80);
   const dupKey = pid ? 'up:' + hash_(ws.id + ':' + pid) : '';
@@ -625,9 +629,12 @@ function upload_(req, user) {
     const again = dupKey && cache_().get(dupKey); // 待っている間に、同じ画像の保存が終わっていた
     if (again) { try { const r = JSON.parse(again); if (!DriveApp.getFileById(r.id).isTrashed()) return Object.assign(r, { dup: true }); } catch (e) { /* 保存し直す */ } }
     // 1日の上限（元画像は数えない）
-    const quota = req.keepName ? null : dailyCount_(user.email);
-    const limit = isStaff_(user.email) ? STAFF_DAILY_LIMIT : DAILY_LIMIT;
-    if (quota && quota.count >= limit) fail_('今日送れる枚数の上限（' + limit + '枚）に達しました。撮った画像はスマホに残っているので、明日もう一度「保存する」を押してください', 'quota');
+    const staff = isStaff_(user.email);
+    const quota = dailyCount_(user.email);
+    const limit = staff ? STAFF_DAILY_LIMIT : DAILY_LIMIT;
+    const byteLimit = staff ? STAFF_DAILY_BYTES : DAILY_BYTES;
+    if (!req.keepName && quota.count >= limit) fail_('今日送れる件数の上限（' + limit + '件）に達しました。撮った画像はスマホに残っているので、明日もう一度「保存する」を押してください', 'quota');
+    if (quota.bytes + bytes.length > byteLimit) fail_('今日送れる大きさの上限（' + mb_(byteLimit) + '）に達しました。撮った画像はスマホに残っているので、明日もう一度「保存する」を押してください', 'quota');
     // 同時に保存しても同じ名前のフォルダが二重にならないよう、フォルダ作りとファイル名の決定は順番に行う
     let folder = ws.tool;
     segs.forEach(function (s) {
@@ -651,7 +658,8 @@ function upload_(req, user) {
       : '撮影者: ' + user.email + (taken ? '\n撮影日時: ' + taken : '') + (Number(req.pages) > 1 ? '\nページ数: ' + Number(req.pages) : ''))
       + '\nレシートスキャナー（孫の手ツールボックス）で保存');
     const result = { id: file.getId(), name: name, path: [TOOL_FOLDER].concat(segs).join('/'), at: Date.now() };
-    if (quota) { quota.add(); result.remaining = limit - quota.count - 1; result.limit = limit; }
+    quota.add(req.keepName ? 0 : 1, bytes.length);
+    if (!req.keepName) { result.remaining = limit - quota.count - 1; result.limit = limit; }
     if (dupKey) cache_().put(dupKey, JSON.stringify(result), 21600);
     return result;
   });
@@ -663,12 +671,35 @@ function dailyCount_(email) {
   const day = String(new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10)); // 日本時間の日付
   // 日付が変わったら、前の日の記録を片付ける
   if (p.getProperty('q-day') !== day) {
-    p.getKeys().forEach(function (k) { if (k.indexOf('q:') === 0) p.deleteProperty(k); });
+    p.getKeys().forEach(function (k) { if (k.indexOf('q:') === 0 || k.indexOf('qb:') === 0) p.deleteProperty(k); });
     p.setProperty('q-day', day);
   }
-  const key = 'q:' + email;
+  const key = 'q:' + email; const bkey = 'qb:' + email;
   const count = Number(p.getProperty(key) || 0);
-  return { count: count, add: function () { p.setProperty(key, String(count + 1)); } };
+  const bytes = Number(p.getProperty(bkey) || 0);
+  return { count: count, bytes: bytes, add: function (n, b) { if (n) p.setProperty(key, String(count + n)); p.setProperty(bkey, String(bytes + b)); } };
+}
+function mb_(n) { return n >= 1024 * 1024 * 1024 ? Math.round(n / 1024 / 1024 / 1024) + 'GB' : Math.round(n / 1024 / 1024) + 'MB'; }
+
+// ================================================================ ファイルの中身の確認
+// ファイルの先頭の数バイト（形式ごとに決まった印）を見て、名前どおりの形式かを確かめる
+function looksLike_(bytes, mime) {
+  const b = function (i) { return i < bytes.length ? (bytes[i] & 0xff) : -1; }; // Apps Script のバイトは符号付きなので 0〜255 に直す
+  const starts = function (sig) { for (let i = 0; i < sig.length; i++) if (b(i) !== sig[i]) return false; return true; };
+  if (mime === 'image/jpeg') return starts([0xff, 0xd8, 0xff]);
+  if (mime === 'image/png') return starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (mime === 'application/pdf') { // 「%PDF-」が先頭1KB以内にある
+    const n = Math.min(bytes.length, 1024) - 5;
+    for (let i = 0; i <= n; i++) if (b(i) === 0x25 && b(i + 1) === 0x50 && b(i + 2) === 0x44 && b(i + 3) === 0x46 && b(i + 4) === 0x2d) return true;
+    return false;
+  }
+  if (mime === 'text/csv') { // 文字だけのファイル（途中に 0 のバイトがない。ZIP・実行ファイル・PDFの印で始まらない）
+    if (starts([0x50, 0x4b]) || starts([0x4d, 0x5a]) || starts([0x25, 0x50, 0x44, 0x46]) || starts([0x7f, 0x45, 0x4c, 0x46])) return false;
+    const n = Math.min(bytes.length, 65536);
+    for (let i = 0; i < n; i++) if (b(i) === 0) return false;
+    return true;
+  }
+  return false;
 }
 
 // ================================================================ 通し番号（事業者ごと・撮影した月ごと）

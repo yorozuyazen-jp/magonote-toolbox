@@ -8,7 +8,7 @@
  */
 
 // 画面（index.html）とプログラム（app.js）の版がずれていたら（古いキャッシュが残っていたとき）、キャッシュを消して読み込み直す
-const BUILD = '33'; // index.html の data-build と sw.js の版とそろえる
+const BUILD = '34'; // index.html の data-build と sw.js の版とそろえる
 if (document.body.dataset.build !== BUILD) {
   let tried = false; try { tried = sessionStorage.getItem('magonote.rs.reload') === BUILD; sessionStorage.setItem('magonote.rs.reload', BUILD); } catch { /* 続ける */ }
   if (!tried) {
@@ -443,7 +443,7 @@ async function startCamera() {
   $('#cam-thumb-img').removeAttribute('src');
   shotCount = (await allPhotosMeta()).filter((p) => p.clientId === c.id && p.ym === ym && p.nodeId === sel.nodeId).length;
   $('#cam-count').textContent = shotCount;
-  if (!navigator.mediaDevices?.getUserMedia) { showCamError('このブラウザではカメラを使えません。HTTPSのページで開いているか確認してください。'); return; }
+  if (!navigator.mediaDevices?.getUserMedia) { showCamError('このブラウザではカメラを使えません。ファイルの取り込みはできます。'); return; }
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 4096 }, height: { ideal: 4096 } } });
     if (currentScreen !== 'camera') { stopCamera(); return; }
@@ -461,10 +461,13 @@ async function startCamera() {
     hint.classList.remove('fade');
     setTimeout(() => hint.classList.add('fade'), 3500);
   } catch (e) {
-    showCamError(e.name === 'NotAllowedError' ? 'カメラの使用が許可されていません。ブラウザの設定でカメラを許可してください。' : `カメラを起動できませんでした（${e.name || e.message}）`);
+    showCamError(e.name === 'NotAllowedError' ? 'カメラの使用が許可されていません。撮影するときは、ブラウザの設定でカメラを許可してください。ファイルの取り込みはできます。'
+      : ['NotFoundError', 'OverconstrainedError', 'DevicesNotFoundError'].includes(e.name) ? 'この端末にはカメラが見つかりません。すでにあるファイルを取り込んで保存できます。'
+      : `カメラを起動できませんでした（${e.name || e.message}）。ファイルの取り込みはできます。`);
   }
 }
-function showCamError(msg) { const e = $('#cam-error'); e.textContent = msg; e.classList.remove('hidden'); }
+// カメラが使えないとき（カメラのないパソコンなど）は、ファイルの取り込みを大きく案内する
+function showCamError(msg) { $('#cam-error-text').textContent = msg; $('#cam-error').classList.remove('hidden'); $('#tap-hint').classList.add('fade'); }
 function stopCamera() {
   stopLive();
   if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
@@ -574,6 +577,15 @@ function importMime(f) {
   if (f.type === 'image/png' || ext === 'png') return 'image/png';
   return '';
 }
+// 中身が名前どおりの形式か（提出先でも同じ確認をする。先にここで知らせる）
+function looksLike(bytes, mime) {
+  const st = (sig) => sig.every((v, i) => bytes[i] === v);
+  if (mime === 'image/jpeg') return st([0xff, 0xd8, 0xff]);
+  if (mime === 'image/png') return st([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (mime === 'application/pdf') { for (let i = 0; i + 5 <= Math.min(bytes.length, 1024); i++) if (bytes[i] === 0x25 && bytes[i + 1] === 0x50 && bytes[i + 2] === 0x44 && bytes[i + 3] === 0x46 && bytes[i + 4] === 0x2d) return true; return false; }
+  if (mime === 'text/csv') return !(st([0x50, 0x4b]) || st([0x4d, 0x5a]) || st([0x25, 0x50, 0x44, 0x46]) || st([0x7f, 0x45, 0x4c, 0x46])) && !bytes.subarray(0, 65536).includes(0);
+  return false;
+}
 async function importFiles(files) {
   const c = selClient();
   if (!c || !files.length) return;
@@ -584,7 +596,9 @@ async function importFiles(files) {
     if (!mime) { bad.push(`${f.name}（PDF・CSV・JPEG・PNGのみ取り込めます）`); continue; }
     if (f.size > IMPORT_MAX) { bad.push(`${f.name}（15MBまで）`); continue; }
     if (!f.size) { bad.push(`${f.name}（空のファイル）`); continue; }
-    const blob = new Blob([await f.arrayBuffer()], { type: mime });
+    const buf = await f.arrayBuffer();
+    if (!looksLike(new Uint8Array(buf), mime)) { bad.push(`${f.name}（中身が${FILE_EXT[mime].toUpperCase()}の形式ではありません）`); continue; }
+    const blob = new Blob([buf], { type: mime });
     await putPhoto({ id: uid(), relay: activeRelayKey(), clientId: c.id, nodeId: sel.nodeId, ym, takenAt: Date.now() + ok, blob, original: null, cropped: true,
       kind: camKind, mime, imported: true, origName: f.name.slice(0, 200), autoRot: 0, userRot: 0, outRot: 0 });
     ok += 1; shotCount += 1;
@@ -1941,6 +1955,18 @@ function bind() {
   $$('#kind-switch button').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); setCamKind(b.dataset.kind); }));
   $('#btn-doc-next').addEventListener('click', (e) => { e.stopPropagation(); if (curDoc) toast(`${curDoc.pages}ページの${KINDS[camKind].label}を1つにまとめました。次の書類を撮れます`, 2500); endDoc(); });
   $('#btn-import').addEventListener('click', (e) => { e.stopPropagation(); $('#inp-import').click(); });
+  $('#btn-import-big').addEventListener('click', (e) => { e.stopPropagation(); $('#inp-import').click(); });
+  // パソコンでは、撮影画面にファイルをドラッグして取り込める
+  let dragDepth = 0;
+  const cam = $('#screen-camera');
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  cam.addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth += 1; $('#drop-zone').classList.remove('hidden'); });
+  cam.addEventListener('dragover', (e) => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+  cam.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) $('#drop-zone').classList.add('hidden'); });
+  cam.addEventListener('drop', async (e) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth = 0; $('#drop-zone').classList.add('hidden'); await importFiles([...e.dataTransfer.files]); });
+  // 撮影画面の外に落としたファイルを、ブラウザが開いてしまわないようにする
+  window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+  window.addEventListener('drop', (e) => { if (hasFiles(e)) e.preventDefault(); });
   $('#inp-import').addEventListener('change', async (e) => { const fs = [...e.target.files]; e.target.value = ''; await importFiles(fs); });
   $('#btn-pick-back').addEventListener('click', () => show(pickMode === 'edit' ? 'settings' : 'home'));
   $('#btn-edit-client').addEventListener('click', () => openPick('edit'));

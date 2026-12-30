@@ -14,9 +14,9 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="styles.css?v=33">
+<link rel="stylesheet" href="styles.css?v=34">
 </head>
-<body data-build="33">
+<body data-build="34">
 
 <!-- 0. ログイン -->
 <section id="screen-login" class="screen hidden">
@@ -149,7 +149,12 @@
     <div id="splash-ym" class="splash-ym"></div>
   </div>
   <p id="tap-hint" class="tap-hint">画面のどこをタップしても撮影できます</p>
-  <p id="cam-error" class="cam-error hidden"></p>
+  <div id="cam-error" class="cam-error hidden">
+    <p id="cam-error-text"></p>
+    <button id="btn-import-big" type="button" class="btn primary">ファイルを選んで取り込む</button>
+    <p class="small">PDF・CSV・JPEG・PNG（1つ15MBまで）。パソコンでは、この画面にファイルをドラッグしても取り込めます。</p>
+  </div>
+  <div id="drop-zone" class="drop-zone hidden"><div>ここに離すと取り込みます</div></div>
   <div class="cam-bottom">
     <button id="cam-thumb" class="thumb" aria-label="確認画面へ"><img id="cam-thumb-img" alt=""></button>
     <button id="btn-shutter" class="shutter" aria-label="撮影"></button>
@@ -365,8 +370,8 @@
 <div id="toast" class="toast hidden"></div>
 <canvas id="canvas" class="hidden"></canvas>
 
-<script src="config.js?v=33"></script>
-<script src="crop.js?v=33"></script>
-<script src="app.js?v=33"></script>
+<script src="config.js?v=34"></script>
+<script src="crop.js?v=34"></script>
+<script src="app.js?v=34"></script>
 </body>
 </html>
