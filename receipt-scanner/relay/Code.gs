@@ -39,7 +39,7 @@ const README_TEXT = [
   '・取り消し：アプリで取り消した画像が入ります（取り消したときだけできます）。',
   '',
   '■ ファイル名',
-  '「事業者コード_対象月_通し番号.jpg」（例：T001_202612_0115.jpg）。対象月は撮るときに選んだ「何月分か」で、通し番号は事業者ごと・対象月ごとに数えます。月指定なしは T001_202600_0001.jpg のように、撮影した年＋00 になります。',
+  '「事業者コード_対象月_種類の英字＋通し番号」（例：T001_202612_R0115.jpg）。英字は R＝レシート、B＝通帳、C＝カード明細、D＝書類です。何ページかの書類は1つのPDF、取り込んだファイルは元の形式のまま保存します。対象月は撮るときに選んだ「何月分か」で、通し番号は事業者ごと・対象月ごと・種類ごとに数えます。月指定なしは T001_202600_R0001.jpg のように、撮影した年＋00 になります。',
   '撮影者と撮影日時は、画像の「説明」欄に記録しています。',
   '',
   '■ お願い',
@@ -47,6 +47,10 @@ const README_TEXT = [
   '・画像の整理（移動・削除）は自由にしてかまいませんが、「設定ファイル（削除NG）」の中身は触らないでください。',
 ].join('\n');
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+// 書類の種類 → ファイル名の英字（R=レシート、B=通帳、C=カード明細、D=書類）
+const KIND_LETTERS = ['R', 'B', 'C', 'D'];
+// 保存できる形式（取り込んだファイルも、元の形式のまま保存する）
+const FILE_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'application/pdf': 'pdf', 'text/csv': 'csv' };
 // 1人が1日に送れる枚数（知らない人に容量を使われないための上限。日本時間で日付が変わると戻る）
 const DAILY_LIMIT = 500;        // 1人1日に送れる枚数（お客様など）
 const STAFF_DAILY_LIMIT = 3000; // 事務所スタッフの上限（月初のまとめ撮りなど）
@@ -68,7 +72,7 @@ function doGet() {
   checkOwner_();
   const o = office_();
   // 設置したアカウントも返す（アプリの確認画面に出し、偽の提出先と見分けられるようにする）
-  return out_({ ok: true, app: 'magonote-relay', tool: 'receipt-scanner', version: 11, office: o.name, configured: Boolean(o.name), owner: ownerEmail_(), issues: setupIssues_() });
+  return out_({ ok: true, app: 'magonote-relay', tool: 'receipt-scanner', version: 12, office: o.name, configured: Boolean(o.name), owner: ownerEmail_(), issues: setupIssues_() });
 }
 
 function doPost(e) {
@@ -485,7 +489,9 @@ function cleanSettings_(s) {
     if (!Array.isArray(nodes) || depth > 12) return [];
     return nodes.slice(0, 200).map(function (n) {
       count += 1; if (count > 1000) return null;
-      return { id: String(n.id || Utilities.getUuid()).slice(0, 64), name: cleanName_(n.name, 60) || '_', children: tree(n.children, depth + 1) };
+      const node = { id: String(n.id || Utilities.getUuid()).slice(0, 64), name: cleanName_(n.name, 60) || '_', children: tree(n.children, depth + 1) };
+      if (['bank', 'card', 'doc'].indexOf(n.kind) >= 0) node.kind = n.kind; // 書類の種類（なしはレシート）
+      return node;
     }).filter(Boolean);
   };
   return {
@@ -600,11 +606,14 @@ function upload_(req, user) {
   // 分類なし → お試しスキャン／分類あり → スキャンデータ › 分類… › 年月
   const cats = (Array.isArray(req.path) ? req.path : []).slice(0, 12).map(function (s) { return cleanName_(s, 60) || '_'; });
   const segs = cats.length ? [DATA_DIR].concat(cats, [ymFolder]) : [TRIAL_DIR];
+  const mime = FILE_TYPES[req.mime] ? req.mime : (req.mime ? fail_('この形式のファイルは保存できません（JPEG・PNG・PDF・CSVのみ）', 'bad-request') : 'image/jpeg');
+  const ext = FILE_TYPES[mime];
+  const kind = KIND_LETTERS.indexOf(String(req.kind)) >= 0 ? String(req.kind) : 'R';
   let name = cleanName_(req.name, 120);
-  if (!/\.jpe?g$/i.test(name)) name += '.jpg';
+  if (!new RegExp('\\.' + ext + '$', 'i').test(name) && !(ext === 'jpg' && /\.jpeg$/i.test(name))) name += '.' + ext;
   const bytes = Utilities.base64Decode(String(req.data || ''));
-  if (!bytes.length) fail_('画像が空です', 'bad-request');
-  if (bytes.length > MAX_UPLOAD_BYTES) fail_('画像が大きすぎます', 'bad-request');
+  if (!bytes.length) fail_('ファイルが空です', 'bad-request');
+  if (bytes.length > MAX_UPLOAD_BYTES) fail_('ファイルが大きすぎます（1つ15MBまで）', 'bad-request');
   // 二重保存の防止：同じ画像（アプリが付けた番号）がすでに保存済みなら、保存し直さずに前の結果を返す
   const pid = String(req.pid || '').slice(0, 80);
   const dupKey = pid ? 'up:' + hash_(ws.id + ':' + pid) : '';
@@ -626,18 +635,21 @@ function upload_(req, user) {
       folder = it.hasNext() ? it.next() : folder.createFolder(s);
     });
     if (req.serial && !req.keepName) {
-      // 事業者ごと・月ごとの通し番号で名前を付ける（例：T001_202612_0115.jpg）
+      // 事業者ごと・月ごと・種類ごとの通し番号で名前を付ける（例：T001_202612_R0115.jpg）
       const code = safeCode_(readSettings_(ws.tool).code || req.code);
       // 月指定なしは「撮影した年＋00」（例：202600）。通し番号もその年ごとに数える
       const year = String(new Date((req.takenAt ? Number(req.takenAt) : Date.now()) + 9 * 3600 * 1000).getUTCFullYear()); // 日本時間の年
       const ymc = noMonth ? year + '00' : String(req.ym).replace('-', '');
-      do { name = code + '_' + ymc + '_' + String(nextSerial_(ws.tool, ymc)).padStart(4, '0') + '.jpg'; } while (folder.getFilesByName(name).hasNext());
+      do { name = code + '_' + ymc + '_' + kind + String(nextSerial_(ws.tool, ymc, kind)).padStart(4, '0') + '.' + ext; } while (folder.getFilesByName(name).hasNext());
     } else if (!req.keepName) {
       while (folder.getFilesByName(name).hasNext()) name = bumpSeq_(name);
     }
-    const file = folder.createFile(Utilities.newBlob(bytes, req.mime || 'image/jpeg', name));
+    const file = folder.createFile(Utilities.newBlob(bytes, mime, name));
     const taken = req.takenAt ? Utilities.formatDate(new Date(Number(req.takenAt)), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm:ss') : '';
-    file.setDescription('撮影者: ' + user.email + (taken ? '\n撮影日時: ' + taken : '') + '\nレシートスキャナー（孫の手ツールボックス）で保存');
+    const orig = req.imported ? cleanName_(req.origName, 200) : '';
+    file.setDescription((req.imported ? '取り込んだ人: ' + user.email + (orig ? '\n元のファイル名: ' + orig : '') + (taken ? '\n取り込み日時: ' + taken : '')
+      : '撮影者: ' + user.email + (taken ? '\n撮影日時: ' + taken : '') + (Number(req.pages) > 1 ? '\nページ数: ' + Number(req.pages) : ''))
+      + '\nレシートスキャナー（孫の手ツールボックス）で保存');
     const result = { id: file.getId(), name: name, path: [TOOL_FOLDER].concat(segs).join('/'), at: Date.now() };
     if (quota) { quota.add(); result.remaining = limit - quota.count - 1; result.limit = limit; }
     if (dupKey) cache_().put(dupKey, JSON.stringify(result), 21600);
@@ -660,24 +672,28 @@ function dailyCount_(email) {
 }
 
 // ================================================================ 通し番号（事業者ごと・撮影した月ごと）
-// 番号は事業者フォルダの「番号.json」に月ごとに覚えておく（例：{"202612": 118}）。取り消した番号は使い回さない
+// 番号は事業者フォルダの「番号.json」に月・種類ごとに覚えておく（例：{"202612R": 118, "202612D": 3}）。取り消した番号は使い回さない
+// 以前の版の記録（{"202612": 115}、英字なしのファイル名）はレシートの番号として続きから数える
 const SERIAL_FILE = '番号.json';
 function safeCode_(c) { return String(c || 'NOCODE').replace(/[^\w-]/g, '').slice(0, 20) || 'NOCODE'; }
-function nextSerial_(tool, ymc) {
+function nextSerial_(tool, ymc, kind) {
+  kind = kind || 'R';
+  const key = ymc + kind;
   const sdir = childFolder_(tool, SETTINGS_DIR, true);
   const it = sdir.getFilesByName(SERIAL_FILE);
   const file = it.hasNext() ? it.next() : null;
   let data = {};
   if (file) { try { data = JSON.parse(file.getBlob().getDataAsString('UTF-8')) || {}; } catch (e) { data = {}; } }
   // 番号の記録がない月（初めての月、または番号.jsonが消された）は、すでにある画像から一番大きい番号を探す
-  if (!data[ymc]) data[ymc] = maxSerialIn_(tool, ymc);
-  data[ymc] = Number(data[ymc] || 0) + 1;
+  if (!data[key]) data[key] = Math.max(kind === 'R' ? Number(data[ymc] || 0) : 0, maxSerialIn_(tool, ymc, kind));
+  data[key] = Number(data[key] || 0) + 1;
   const text = JSON.stringify(data, null, 1);
   if (file) file.setContent(text); else sdir.createFile(SERIAL_FILE, text, 'application/json');
-  return data[ymc];
+  return data[key];
 }
-function maxSerialIn_(tool, ymc) {
-  const re = new RegExp('_' + ymc + '_(\\d{4,})(?:_元画像)?\\.jpe?g$', 'i');
+function maxSerialIn_(tool, ymc, kind) {
+  kind = kind || 'R';
+  const re = new RegExp('_' + ymc + '_' + (kind === 'R' ? 'R?' : kind) + '(\\d{4,})(?:_元画像)?\\.\\w+$', 'i');
   let max = 0;
   const walk = function (folder, depth) {
     const fs = folder.getFiles();

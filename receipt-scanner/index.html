@@ -14,9 +14,9 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="styles.css?v=31">
+<link rel="stylesheet" href="styles.css?v=33">
 </head>
-<body data-build="31">
+<body data-build="33">
 
 <!-- 0. ログイン -->
 <section id="screen-login" class="screen hidden">
@@ -121,6 +121,19 @@
     <div class="bar-title"><div id="cam-client" class="bar-main"></div><div id="cam-path" class="bar-sub"></div></div>
     <span></span>
   </div>
+  <div class="cam-kind">
+    <div id="kind-switch" class="kind-switch" role="group" aria-label="書類の種類">
+      <button type="button" data-kind="receipt" aria-pressed="true">レシート</button>
+      <button type="button" data-kind="doc" aria-pressed="false">書類</button>
+    </div>
+    <span id="kind-fixed" class="kind-fixed hidden"></span>
+    <button id="btn-import" type="button" class="import-btn">📎 取り込む</button>
+    <input id="inp-import" type="file" multiple accept=".pdf,.csv,.jpg,.jpeg,.png,application/pdf,text/csv,image/jpeg,image/png" hidden>
+  </div>
+  <div id="doc-status" class="doc-status hidden">
+    <span id="doc-pages"></span>
+    <button id="btn-doc-next" type="button">次の書類へ</button>
+  </div>
   <div class="cam-tools">
     <button id="btn-torch" class="icon-btn light hidden" aria-label="ライト">💡</button>
     <button id="btn-auto" class="auto-btn" aria-pressed="false">自動 OFF</button>
@@ -175,6 +188,8 @@
 </div>
 <div id="viewer" class="viewer hidden">
   <img id="viewer-img" alt="">
+  <p id="viewer-file" class="viewer-file hidden"></p>
+  <p id="viewer-doc" class="viewer-file small hidden">書類のページです。対象月や分類を付け替えると、同じ書類のページもまとめて移ります。</p>
   <label class="viewer-move">対象月を付け替える
     <select id="sel-move-ym"></select>
   </label>
@@ -334,6 +349,7 @@
 
     <h2>分類（フォルダ分け）</h2>
     <p class="muted small">撮影前に選ぶ保存先の階層です。例：田中 → カード → Aカード。いちばん下の分類が選べる保存先になります。分類がなければ、事業者を選ぶとすぐ撮影になります。</p>
+    <p class="muted small">分類の名前の横のボタンは、ふだん撮る書類の種類です（押すたびに レシート → 通帳 → カード明細 → 書類 と切り替わります）。通帳は見開きを1枚ずつ、カード明細と書類は何ページか撮って1つのPDFにまとめます。レシートと書類の分類では、撮影画面で「レシート｜書類」を切り替えられます。</p>
     <ul id="tree-editor" class="tree"></ul>
     <button id="btn-add-root" class="btn">＋ いちばん上に分類を追加</button>
     <label class="field">ほかの事業者の分類をコピー
@@ -349,8 +365,8 @@
 <div id="toast" class="toast hidden"></div>
 <canvas id="canvas" class="hidden"></canvas>
 
-<script src="config.js?v=31"></script>
-<script src="crop.js?v=31"></script>
-<script src="app.js?v=31"></script>
+<script src="config.js?v=33"></script>
+<script src="crop.js?v=33"></script>
+<script src="app.js?v=33"></script>
 </body>
 </html>

@@ -246,3 +246,24 @@ input[type=checkbox], input[type=radio] { accent-color: var(--ai); }
 .pick-btn { width: 100%; margin-top: 16px; }
 .search { width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--text); margin: 4px 0 8px; }
 .search:focus { outline: 2px solid var(--ai); outline-offset: 0; }
+
+/* 書類の種類 */
+.cam-kind { position: absolute; left: 10px; top: calc(env(safe-area-inset-top) + 76px); z-index: 3; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; max-width: 70%; }
+.kind-switch { display: inline-flex; border: 1px solid rgba(255,255,255,.7); border-radius: 18px; overflow: hidden; background: rgba(0,0,0,.45); }
+.kind-switch button { border: 0; background: transparent; color: #fff; font-size: 14px; padding: 7px 13px; }
+.kind-switch button[aria-pressed="true"] { background: var(--ai); font-weight: 700; }
+.kind-fixed { background: var(--ai); color: #fff; font-size: 14px; font-weight: 700; padding: 7px 13px; border-radius: 18px; }
+.import-btn { border: 1px solid rgba(255,255,255,.7); background: rgba(0,0,0,.45); color: #fff; font-size: 14px; padding: 7px 12px; border-radius: 18px; }
+.doc-status { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(env(safe-area-inset-bottom) + 118px); z-index: 3; display: flex; gap: 10px; align-items: center; background: rgba(0,0,0,.6); color: #fff; padding: 8px 10px 8px 14px; border-radius: 20px; font-size: 14px; white-space: nowrap; }
+.doc-status button { border: 1px solid rgba(255,255,255,.8); background: var(--ai); color: #fff; font-size: 14px; font-weight: 700; padding: 6px 12px; border-radius: 16px; }
+.kindtag { position: absolute; left: 4px; bottom: 4px; background: var(--ai); color: #fff; font-style: normal; font-size: 11px; padding: 1px 6px; border-radius: 8px; }
+.filetile { width: 100%; aspect-ratio: 3 / 4; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; background: #fff; border: 1px solid var(--line); color: var(--ai); padding: 6px; box-sizing: border-box; overflow: hidden; }
+.filetile b { font-size: 22px; }
+.filetile small { font-size: 11px; color: var(--muted); word-break: break-all; text-align: center; }
+.viewer-file { color: #fff; text-align: center; padding: 24px 16px; margin: 0; }
+.viewer-file.small { padding: 4px 16px; font-size: 13px; opacity: .85; }
+.kind-chip { border: 1px solid var(--line); background: #fff; color: var(--muted); font-size: 12px; padding: 2px 8px; border-radius: 10px; margin-left: 6px; white-space: nowrap; }
+.kind-chip.k-bank, .kind-chip.k-card, .kind-chip.k-doc { background: var(--ai); color: #fff; border-color: var(--ai); }
+.tree .row button.kind-chip { width: auto; height: auto; flex: none; padding: 4px 8px; margin-right: 2px; font-size: 12px; border-radius: 10px; background: #fff; color: var(--muted); border: 1px solid var(--line); white-space: nowrap; }
+.tree .row button.kind-chip.k-bank, .tree .row button.kind-chip.k-card, .tree .row button.kind-chip.k-doc { background: var(--ai); color: #fff; border-color: var(--ai); }
+.grid em.kindtag { position: absolute; left: 4px; right: 4px; bottom: 4px; background: rgba(30,74,115,.92); color: #fff; font-size: 11px; font-style: normal; padding: 2px 4px; border-radius: 4px; text-align: center; }
