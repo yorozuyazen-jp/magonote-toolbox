@@ -190,14 +190,14 @@ async function setHandle(clientId, h) { const db = await dbReady; const t = db.t
 async function deleteHandle(clientId) { const db = await dbReady; const t = db.transaction(HANDLES, 'readwrite'); t.objectStore(HANDLES).delete(clientId); return txDone(t); }
 
 // ================================================================ 画面切り替え
-const screens = ['history', 'login', 'office', 'home', 'dest', 'camera', 'review', 'progress', 'settings', 'client'];
+const screens = ['history', 'login', 'office', 'home', 'pick', 'dest', 'camera', 'review', 'progress', 'settings', 'client'];
 let currentScreen = 'home';
 function show(name) {
   if (currentScreen === 'camera' && name !== 'camera') stopCamera();
   screens.forEach((s) => $(`#screen-${s}`).classList.toggle('hidden', s !== name));
   currentScreen = name;
   window.scrollTo(0, 0);
-  ({ history: renderHistory, login: renderLogin, office: renderOffice, home: renderHome, dest: renderDest, review: renderReview, settings: renderSettings, camera: startCamera })[name]?.();
+  ({ history: renderHistory, login: renderLogin, office: renderOffice, home: renderHome, pick: renderPick, dest: renderDest, review: renderReview, settings: renderSettings, camera: startCamera })[name]?.();
 }
 
 // いま選んでいる事業者・分類・年月
@@ -224,17 +224,52 @@ async function renderHome() {
     : 'まず事業者を登録してください。';
   fillYmSelect($('#inp-ym'), ym);
   const meta = await allPhotosMeta();
-  $('#client-cards').replaceChildren(...settings.clients.map((c) => {
-    const n = meta.filter((p) => p.clientId === c.id && p.ym === ym).length;
-    const b = el('button', {},
-      el('div', { className: 'c-main' }, el('div', { className: 'c-title', textContent: `${c.code}　${c.name}` }), el('div', { className: 'c-sub', textContent: destText(c) })),
-      ...(c.linkShared ? [el('span', { className: 'badge warn', textContent: '⚠ リンク共有' })] : []),
-      ...(n ? [el('span', { className: 'badge', textContent: `未保存 ${n}` })] : []),
-      el('span', { className: 'chev', textContent: '›' }));
-    applyClientColor(b, c);
-    b.addEventListener('click', () => chooseClient(c.id));
-    return el('li', {}, b);
-  }));
+  const unsaved = (c) => meta.filter((p) => p.clientId === c.id && p.ym === ym).length;
+  const last = clientById(lastClientId());
+  const others = sortedClients().filter((c) => c !== last && unsaved(c));
+  $('#home-pick-box').classList.toggle('hidden', !has);
+  $('#home-last-label').classList.toggle('hidden', !last);
+  $('#home-last').replaceChildren(...(last ? [clientCard(last, unsaved(last))] : []));
+  $('#home-unsaved-label').classList.toggle('hidden', !others.length);
+  $('#home-unsaved').replaceChildren(...others.map((c) => clientCard(c, unsaved(c))));
+  $('#btn-pick-client').textContent = `事業者を選択（${settings.clients.length}社）`;
+}
+// 事業者の並び：コード順（T2 < T10 のように数字は数として比べる）
+const sortedClients = () => [...settings.clients].sort((a, b) => String(a.code).localeCompare(String(b.code), 'ja', { numeric: true, sensitivity: 'base' }) || String(a.name).localeCompare(String(b.name), 'ja'));
+// 検索用に文字をそろえる（全角・半角、大文字・小文字、カタカナ・ひらがな、空白を区別しない）
+const normQ = (t) => String(t || '').normalize('NFKC').toLowerCase().replace(/[\u30a1-\u30f6]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0x60)).replace(/\s+/g, '');
+function matchClients(q) {
+  const words = String(q || '').normalize('NFKC').split(/\s+/).map(normQ).filter(Boolean);
+  return sortedClients().filter((c) => { const hay = normQ(`${c.code} ${c.name}`); return words.every((w) => hay.includes(w)); });
+}
+// 前回の事業者（提出先ごとに覚える）
+const lastKey = () => `magonote.receipt-scanner.last.${isRelayMode() ? relayUrl() : 'local'}`;
+function lastClientId() { try { return localStorage.getItem(lastKey()); } catch { return null; } }
+function setLastClient(id) { try { localStorage.setItem(lastKey(), id); } catch { /* 覚えられなくても続ける */ } }
+function clientCard(c, n) {
+  const b = el('button', {},
+    el('div', { className: 'c-main' }, el('div', { className: 'c-title', textContent: `${c.code}　${c.name}` }), el('div', { className: 'c-sub', textContent: destText(c) })),
+    ...(c.linkShared ? [el('span', { className: 'badge warn', textContent: '⚠ リンク共有' })] : []),
+    ...(n ? [el('span', { className: 'badge', textContent: `未保存 ${n}` })] : []),
+    el('span', { className: 'chev', textContent: '›' }));
+  applyClientColor(b, c);
+  b.addEventListener('click', () => chooseClient(c.id));
+  return el('li', {}, b);
+}
+// ================================================================ 事業者を選択（一覧・検索）
+let pickMeta = [];
+async function renderPick() {
+  pickMeta = await allPhotosMeta();
+  const q = $('#inp-pick-q'); q.value = '';
+  renderPickList();
+  if (settings.clients.length > 8) setTimeout(() => q.focus(), 50);
+}
+function renderPickList() {
+  const q = $('#inp-pick-q').value.trim();
+  const list = matchClients(q);
+  $('#pick-count').textContent = q ? `${list.length}件 見つかりました（全${settings.clients.length}社）` : `全${settings.clients.length}社（コード順）`;
+  $('#pick-list').replaceChildren(...list.map((c) => clientCard(c, pickMeta.filter((p) => p.clientId === c.id && p.ym === ym).length)));
+  if (q && !list.length) $('#pick-list').append(el('li', { className: 'muted', textContent: '当てはまる事業者がありません。' }));
 }
 const linkWarned = new Set();
 function chooseClient(id) {
@@ -244,7 +279,7 @@ function chooseClient(id) {
     linkWarned.add(id);
     alert(`「${c.name}」の事業者フォルダは「リンクを知っている全員」が見られる共有になっています。\nレシート画像が第三者に見られるおそれがあるので、Googleドライブで共有の設定（一般的なアクセス）を「制限付き」に変えてください。`);
   }
-  sel.clientId = id; sel.nodeId = null; sel.stack = [];
+  sel.clientId = id; sel.nodeId = null; sel.stack = []; setLastClient(id);
   if (c.tree.length === 0) show('camera'); else show('dest');
 }
 
@@ -298,7 +333,7 @@ async function renderDest() {
 // 階層リンク：事業者一覧 › 事業者（いちばん上） › 分類 › … 。いまいる階層以外は1回のタップでそこへ移る
 function renderCrumbs(c, trail) {
   const items = [
-    { label: '事業者一覧', go: () => show('home') },
+    { label: '事業者', go: () => show('home') },
     { label: c.code, go: () => goToLevel([]) },
     ...trail.map((n, i) => ({ label: n.name, go: () => goToLevel(trail.slice(0, i + 1).map((x) => x.id)) })),
   ];
@@ -1361,7 +1396,7 @@ const adapters = {
           let orig = null;
           if (p.original) orig = await relayCallRetry('upload', { ws: c.id, ym, path, name: origName(main.name), keepName: true, mime: 'image/jpeg', takenAt: p.takenAt, pid: `${p.id}:orig`, data: await blobToBase64(p.original) }, token, wait);
           // 送信履歴に残す（保存できたかの確認と、24時間以内の取り消し用）
-          if (typeof main.remaining === 'number' && main.remaining <= 50) ui.note(`今日はあと ${main.remaining} 枚送れます（1日 500 枚まで）`);
+          if (typeof main.remaining === 'number' && main.remaining <= 50) ui.note(`今日はあと ${main.remaining} 枚送れます（1日 ${main.limit || 500} 枚まで）`);
           await putSent({ fileId: main.id, origId: orig?.id || null, relay: settings.relayUrl, ws: c.id, code: c.code, clientName: c.name, place: pathLabel(c, p.nodeId), ym,
             name: main.name, path: main.path, sentAt: Date.now(), takenAt: p.takenAt, thumb: await thumbOf(p.blob), status: 'sent', by: settings.account?.email || '' });
           await deletePhoto(p.id); ui.done(p);
@@ -1484,7 +1519,8 @@ async function startSave() {
 function renderSettings() {
   $('#btn-add-client').classList.toggle('hidden', isRelayMode() && !settings.account?.staff);
   $('#add-client-note').classList.toggle('hidden', !(isRelayMode() && !settings.account?.staff));
-  $('#client-list').replaceChildren(...settings.clients.map((c) => {
+  const cq = $('#inp-client-q'); cq.classList.toggle('hidden', settings.clients.length <= 8);
+  $('#client-list').replaceChildren(...matchClients(settings.clients.length > 8 ? cq.value : '').map((c) => {
     const info = el('div', {}, el('span', { textContent: `${c.code} ${c.name}` }), el('small', { textContent: `${destText(c)}／分類 ${leaves(c).length}件` }));
     info.style.borderLeft = `6px solid ${c.color}`; info.style.paddingLeft = '8px';
     const b = el('button', { className: 'btn', textContent: '編集' });
@@ -1739,6 +1775,11 @@ function bind() {
   $('#btn-viewer-close').addEventListener('click', closeViewer);
   $('#btn-history').addEventListener('click', () => show('history'));
   $('#btn-history-back').addEventListener('click', () => show('home'));
+  $('#btn-pick-client').addEventListener('click', () => show('pick'));
+  $('#btn-pick-back').addEventListener('click', () => show('home'));
+  $('#inp-pick-q').addEventListener('input', renderPickList);
+  $('#inp-pick-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); const m = matchClients(e.target.value); if (m.length === 1) chooseClient(m[0].id); else e.target.blur(); } });
+  $('#inp-client-q').addEventListener('input', renderSettings);
   $('#btn-prog-history').addEventListener('click', () => show('history'));
   $('#btn-viewer-adjust').addEventListener('click', openAdjust);
   $('#btn-adj-cancel').addEventListener('click', closeAdjust);

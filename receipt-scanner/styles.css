@@ -240,3 +240,9 @@ input[type=checkbox], input[type=radio] { accent-color: var(--ai); }
 .profile-list li { margin-bottom: 10px; }
 .profile-list .btn { margin: 0 0 4px; font-size: 14px; }
 .field input:disabled { background: #eeeeec; color: var(--muted); }
+
+/* 事業者を選択 */
+.home-label { margin: 16px 0 6px; }
+.pick-btn { width: 100%; margin-top: 16px; }
+.search { width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--text); margin: 4px 0 8px; }
+.search:focus { outline: 2px solid var(--ai); outline-offset: 0; }

@@ -48,7 +48,8 @@ const README_TEXT = [
 ].join('\n');
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 // 1人が1日に送れる枚数（知らない人に容量を使われないための上限。日本時間で日付が変わると戻る）
-const DAILY_LIMIT = 500;
+const DAILY_LIMIT = 500;        // 1人1日に送れる枚数（お客様など）
+const STAFF_DAILY_LIMIT = 3000; // 事務所スタッフの上限（月初のまとめ撮りなど）
 // 以前の方式の事業者フォルダの名前（「孫の手ツールボックス（A社）」）。これは今もそのまま使える
 const WORKSPACE_NAME = /^孫の手ツールボックス\s*[（(].+[）)]\s*$/;
 // 今の方式：共有フォルダ（名前は自由）の中に、提出先が「mgnt_tbox_事業者コード_事業者名」フォルダを作り、印を付ける。
@@ -67,7 +68,7 @@ function doGet() {
   checkOwner_();
   const o = office_();
   // 設置したアカウントも返す（アプリの確認画面に出し、偽の提出先と見分けられるようにする）
-  return out_({ ok: true, app: 'magonote-relay', tool: 'receipt-scanner', version: 10, office: o.name, configured: Boolean(o.name), owner: ownerEmail_(), issues: setupIssues_() });
+  return out_({ ok: true, app: 'magonote-relay', tool: 'receipt-scanner', version: 11, office: o.name, configured: Boolean(o.name), owner: ownerEmail_(), issues: setupIssues_() });
 }
 
 function doPost(e) {
@@ -616,7 +617,8 @@ function upload_(req, user) {
     if (again) { try { const r = JSON.parse(again); if (!DriveApp.getFileById(r.id).isTrashed()) return Object.assign(r, { dup: true }); } catch (e) { /* 保存し直す */ } }
     // 1日の上限（元画像は数えない）
     const quota = req.keepName ? null : dailyCount_(user.email);
-    if (quota && quota.count >= DAILY_LIMIT) fail_('今日送れる枚数の上限（' + DAILY_LIMIT + '枚）に達しました。撮った画像はスマホに残っているので、明日もう一度「保存する」を押してください', 'quota');
+    const limit = isStaff_(user.email) ? STAFF_DAILY_LIMIT : DAILY_LIMIT;
+    if (quota && quota.count >= limit) fail_('今日送れる枚数の上限（' + limit + '枚）に達しました。撮った画像はスマホに残っているので、明日もう一度「保存する」を押してください', 'quota');
     // 同時に保存しても同じ名前のフォルダが二重にならないよう、フォルダ作りとファイル名の決定は順番に行う
     let folder = ws.tool;
     segs.forEach(function (s) {
@@ -637,7 +639,7 @@ function upload_(req, user) {
     const taken = req.takenAt ? Utilities.formatDate(new Date(Number(req.takenAt)), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm:ss') : '';
     file.setDescription('撮影者: ' + user.email + (taken ? '\n撮影日時: ' + taken : '') + '\nレシートスキャナー（孫の手ツールボックス）で保存');
     const result = { id: file.getId(), name: name, path: [TOOL_FOLDER].concat(segs).join('/'), at: Date.now() };
-    if (quota) { quota.add(); result.remaining = DAILY_LIMIT - quota.count - 1; }
+    if (quota) { quota.add(); result.remaining = limit - quota.count - 1; result.limit = limit; }
     if (dupKey) cache_().put(dupKey, JSON.stringify(result), 21600);
     return result;
   });

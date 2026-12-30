@@ -60,8 +60,24 @@
       <p id="home-empty-text">まず事業者を登録してください。</p>
       <button id="btn-first-client" class="btn primary">事業者を追加</button>
     </div>
-    <ul id="client-cards" class="cards"></ul>
+    <div id="home-pick-box" class="hidden">
+      <p id="home-last-label" class="muted small home-label hidden">前回の事業者</p>
+      <ul id="home-last" class="cards"></ul>
+      <p id="home-unsaved-label" class="muted small home-label hidden">未保存の写真がある事業者</p>
+      <ul id="home-unsaved" class="cards"></ul>
+      <button id="btn-pick-client" class="btn primary big pick-btn">事業者を選択</button>
+    </div>
     <button id="btn-history" class="btn hidden history-btn">送信履歴</button>
+  </main>
+</section>
+
+<!-- 事業者を選択（一覧・検索） -->
+<section id="screen-pick" class="screen hidden">
+  <header class="bar"><button id="btn-pick-back" class="icon-btn" aria-label="戻る">←</button><h1>事業者を選択</h1><span></span></header>
+  <main class="pad">
+    <input id="inp-pick-q" class="search" type="search" placeholder="コードか名前で検索" autocomplete="off" enterkeyhint="search">
+    <p id="pick-count" class="muted small"></p>
+    <ul id="pick-list" class="cards"></ul>
   </main>
 </section>
 
@@ -205,6 +221,7 @@
   <main class="pad">
     <p class="muted small">レシートスキャナー（孫の手ツールボックス）　<a href="../">ツール一覧へ</a></p>
     <h2>事業者</h2>
+    <input id="inp-client-q" class="search hidden" type="search" placeholder="コードか名前で検索" autocomplete="off" enterkeyhint="search">
     <ul id="client-list" class="list"></ul>
     <button id="btn-add-client" class="btn">事業者を追加</button>
     <p id="add-client-note" class="muted small hidden">事業者の登録は事務所が行います。新しい事業者を使いたいときは、事業者フォルダを事務所のアカウントに共有して、事務所に連絡してください。</p>
